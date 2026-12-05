@@ -9,6 +9,10 @@
  * issues a one-use nonce (/api/auth/bind/nonce), the embedded
  * wallet signs the bind message, and /api/auth/bind stores the
  * binding only when the Ed25519 signature verifies.
+ * On a page load with a Privy session already live (reload,
+ * reopened tab), restorePrivySession() runs the same wallet /
+ * session / bind steps — a restored session never passes through
+ * the login handlers, so without it the wallet is never found.
  *
  * SDK surface used (verified against the @privy-io/js-sdk-core
  * 0.82.0 package itself — dist types + bundled source — and
@@ -231,6 +235,35 @@ async function establishSession(user) {
   await refreshMe();
 }
 
+async function restorePrivySession() {
+  /* Session restore: a page load with a live Privy session
+   * (reload, reopened tab) never passes through the login
+   * handlers, so without this the Privy user is never read, an
+   * existing embedded wallet is never found, and sign-to-bind
+   * never runs — refreshMe() alone can only show whatever
+   * binding the server already has. Detect the session and run
+   * the same establishSession flow as a fresh sign-in. */
+  const token = await privy.getAccessToken();
+  if (!token) return; // no Privy session to restore
+  const privyUser = await fetchPrivyUser();
+  if (!privyUser) {
+    throw new Error("Privy session found but the account could not be loaded");
+  }
+  const wallet = solanaWalletOf(privyUser);
+  if (wallet) {
+    /* Skip the work when the server already holds this exact
+     * binding — establishSession would only re-confirm it. If
+     * the server user is missing or bound to another wallet,
+     * fall through and let establishSession repair it. */
+    const resp = await fetch("/api/me").catch(() => null);
+    if (resp && resp.ok) {
+      const { user } = await resp.json().catch(() => ({}));
+      if (user && user.wallet === wallet) return;
+    }
+  }
+  await establishSession(privyUser);
+}
+
 async function refreshMe() {
   const resp = await fetch("/api/me");
   if (resp.ok) {
@@ -353,7 +386,22 @@ async function init() {
   } catch (e) {
     status(`Google sign-in failed: ${e.message || e}`);
   }
+  /* Restored Privy session: recover the wallet and binding the
+   * login handlers would have produced. A failure must not sign
+   * the user out or break the plain signed-in view, so the error
+   * is surfaced only after refreshMe() has rendered it. */
+  let restoreError = null;
+  try {
+    await restorePrivySession();
+  } catch (e) {
+    restoreError = e;
+  }
   await refreshMe();
+  if (restoreError) {
+    status(
+      `Wallet setup did not finish: ${restoreError.message || restoreError}` +
+      " — reload the page to try again.");
+  }
 }
 
 init();
