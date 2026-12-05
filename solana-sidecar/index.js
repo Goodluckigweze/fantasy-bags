@@ -12,7 +12,9 @@
  *   POST /memo         -> {memo_text} -> Memo-program tx from the signer
  *   POST /transfer     -> {to, amount, asset: SOL|USDC, kind} -> transfer
  *   GET  /tx-status?signature=<sig> -> last known confirmation state
- *   POST /mint-trophy  -> Day-4 tech gate (spec §6.3); 501 until then
+ *   POST /mint-trophy  -> {to, metadata} -> trophy NFT (spec §6.3):
+ *                         Bubblegum cNFT when MERKLE_TREE_ADDRESS is
+ *                         set, standard Token-Metadata NFT otherwise
  *
  * Confirmation strategy (Day-2 fix, from the Day-1 spike finding):
  * sendAndConfirmTransaction's default blockhash-based confirmation is
@@ -203,6 +205,7 @@ async function handleHealth(res) {
     sol_lamports: sol,
     sol: sol / LAMPORTS_PER_SOL,
     usdc_raw: usdc,
+    merkle_tree: process.env.MERKLE_TREE_ADDRESS || null,
   });
 }
 
@@ -268,6 +271,279 @@ async function handleTransfer(req, res) {
   send(res, 200, result);
 }
 
+// ---------------------------------------------------------------------------
+// Trophy mint (spec §6.3, Day-4 tech gate)
+//
+// Primary path: Metaplex Bubblegum cNFT against the house Merkle
+// tree (MERKLE_TREE_ADDRESS). Fallback (the §6.3 [DECISION]): a
+// standard Metaplex Token-Metadata NFT. The response always says
+// which standard actually minted — the product promise is "a
+// trophy NFT lands in the winner's wallet"; compression is the
+// optimisation, not the promise.
+// ---------------------------------------------------------------------------
+const zlib = require("node:zlib");
+
+const B58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+function b58encode(bytes) {
+  const digits = [0];
+  for (const byte of bytes) {
+    let carry = byte;
+    for (let i = 0; i < digits.length; i++) {
+      carry += digits[i] << 8;
+      digits[i] = carry % 58;
+      carry = Math.floor(carry / 58);
+    }
+    while (carry > 0) {
+      digits.push(carry % 58);
+      carry = Math.floor(carry / 58);
+    }
+  }
+  let out = "";
+  for (const byte of bytes) {
+    if (byte === 0) out += "1";
+    else break;
+  }
+  return out + digits.reverse().map((d) => B58_ALPHABET[d]).join("");
+}
+
+// Trophy artwork, generated at mint time from this in-repo template
+// (§6.3): a gold-gradient plaque with a simple cup silhouette,
+// PNG-encoded with node:zlib only (no image dependencies).
+const CRC_TABLE = (() => {
+  const table = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c;
+  }
+  return table;
+})();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const body = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(body));
+  return Buffer.concat([len, body, crc]);
+}
+function trophyPng() {
+  // 96x96, FLAT colours only: a Bubblegum mint transaction has a
+  // hard 1232-byte ceiling, so the artwork must deflate to a few
+  // hundred bytes to ride inside a data-URI metadata document.
+  const W = 96, H = 96;
+  const raw = Buffer.alloc((W * 3 + 1) * H);
+  const inCup = (x, y) => {
+    if (y >= 26 && y <= 52) {
+      const half = 21 - Math.floor(((y - 26) / 26) * 9);
+      if (Math.abs(x - 48) <= half) return true;
+      if (y >= 31 && y <= 44 && Math.abs(x - 48) >= 22
+          && Math.abs(x - 48) <= 25) return true; // handles
+    }
+    if (y > 52 && y <= 65 && x >= 44 && x <= 52) return true; // stem
+    if (y > 65 && y <= 71 && x >= 35 && x <= 61) return true;  // base
+    return false;
+  };
+  for (let y = 0; y < H; y++) {
+    const row = y * (W * 3 + 1);
+    raw[row] = 0;
+    for (let x = 0; x < W; x++) {
+      const off = row + 1 + x * 3;
+      const border = x < 3 || y < 3 || x >= W - 3 || y >= H - 3;
+      if (border) {
+        raw[off] = 60; raw[off + 1] = 42; raw[off + 2] = 8;
+      } else if (inCup(x, y)) {
+        raw[off] = 255; raw[off + 1] = 215; raw[off + 2] = 64;
+      } else {
+        raw[off] = 178; raw[off + 1] = 132; raw[off + 2] = 26;
+      }
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(W, 0);
+  ihdr.writeUInt32BE(H, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // colour type RGB
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", zlib.deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+
+/**
+ * Send an Umi builder and confirm by polling getSignatureStatuses
+ * — the same pattern as sendAndTrack above. Umi's sendAndConfirm
+ * uses the blockhash confirmation strategy that this VM's devnet
+ * egress breaks (Day-2 finding: it reported "block height
+ * exceeded" for the tree-creation transaction that had in fact
+ * finalized). Returns {signature, sigBytes, status}.
+ */
+async function umiSendAndPoll(builder, u) {
+  const sigBytes = await builder.send(u);
+  const signature = b58encode(sigBytes);
+  for (let attempt = 0; attempt < 45; attempt++) {
+    try {
+      const resp = await connection.getSignatureStatuses([signature], {
+        searchTransactionHistory: attempt % 10 === 9,
+      });
+      const st = resp && resp.value && resp.value[0];
+      if (st) {
+        if (st.err) {
+          throw new Error(`transaction failed on chain: ${JSON.stringify(st.err)}`);
+        }
+        if (st.confirmationStatus === "confirmed"
+            || st.confirmationStatus === "finalized") {
+          return { signature, sigBytes, status: st.confirmationStatus };
+        }
+      }
+    } catch (e) {
+      if (String(e.message || e).includes("failed on chain")) throw e;
+    }
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+  return { signature, sigBytes, status: "sent" };
+}
+
+/** Truncate a string to at most `max` UTF-8 bytes (both Metaplex
+ * programs cap the on-chain name at 32 bytes; the full name lives
+ * in the metadata JSON the URI points to). */
+function truncateBytes(str, max) {
+  let out = "";
+  for (const ch of String(str)) {
+    if (Buffer.byteLength(out + ch, "utf8") > max) break;
+    out += ch;
+  }
+  return out;
+}
+
+let _umi = null;
+function umi() {
+  if (_umi) return _umi;
+  const { createUmi } = require("@metaplex-foundation/umi-bundle-defaults");
+  const { mplBubblegum } = require("@metaplex-foundation/mpl-bubblegum");
+  const { mplTokenMetadata } = require("@metaplex-foundation/mpl-token-metadata");
+  const { keypairIdentity } = require("@metaplex-foundation/umi");
+  const u = createUmi(RPC_URL).use(mplBubblegum()).use(mplTokenMetadata());
+  const kp = u.eddsa.createKeypairFromSecretKey(
+    Uint8Array.from(JSON.parse(fs.readFileSync(process.env.POT_KEYPAIR_PATH, "utf8")))
+  );
+  u.use(keypairIdentity(kp));
+  _umi = u;
+  return u;
+}
+
+function trophySlug(leagueName) {
+  return String(leagueName || "league").toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "league";
+}
+
+function trophyMetadataUri(meta) {
+  // Both Metaplex programs cap the on-chain metadata URI at 200
+  // bytes (Bubblegum: MetadataUriTooLong; Token-Metadata:
+  // MAX_URI_LENGTH) — a data URI can NEVER be a trophy URI. The
+  // metadata JSON must be hosted at a short public URL:
+  // TROPHY_METADATA_BASE_URL is the directory the per-league
+  // <slug>.json files live under (the app serves them in
+  // production; the Day-4 gate hosts them from this repo).
+  const base = process.env.TROPHY_METADATA_BASE_URL || "";
+  if (!base) return null;
+  return `${base.replace(/\/$/, "")}/${trophySlug(meta.league_name)}.json`;
+}
+
+async function handleMintTrophy(req, res) {
+  const { to, metadata } = await readBody(req);
+  if (!to) return send(res, 400, { error: "to required" });
+  const metaIn = metadata || {};
+  const name = metaIn.name
+    || `Fantasy Bags Champion — ${metaIn.league_name || "League"}`;
+  const meta = {
+    name,
+    league_name: metaIn.league_name || "",
+    attributes: metaIn.attributes || [
+      { trait_type: "league", value: String(metaIn.league_name || "") },
+      { trait_type: "season", value: String(metaIn.season || "") },
+      { trait_type: "final_score", value: String(metaIn.final_score ?? "") },
+      { trait_type: "players", value: String(metaIn.players ?? "") },
+    ],
+  };
+  const uri = trophyMetadataUri(meta);
+  if (!uri) {
+    return send(res, 500, {
+      error: "TROPHY_METADATA_BASE_URL is not set: both Metaplex"
+        + " programs cap the metadata URI at 200 bytes, so trophy"
+        + " metadata must be hosted at a short public URL",
+    });
+  }
+  const u = umi();
+  const { publicKey, percentAmount, none, generateSigner } =
+    require("@metaplex-foundation/umi");
+  const tree = process.env.MERKLE_TREE_ADDRESS || "";
+  const errors = [];
+  if (tree) {
+    try {
+      const { mintV1, parseLeafFromMintV1Transaction } =
+        require("@metaplex-foundation/mpl-bubblegum");
+      const builder = await mintV1(u, {
+        leafOwner: publicKey(to),
+        merkleTree: publicKey(tree),
+        metadata: {
+          name: truncateBytes(meta.name, 32),
+          uri,
+          sellerFeeBasisPoints: percentAmount(0),
+          collection: none(),
+          creators: [{ address: u.identity.publicKey, verified: false, share: 100 }],
+        },
+      });
+      const sent = await umiSendAndPoll(builder, u);
+      const signature = sent.signature;
+      let assetId = null;
+      try {
+        const leaf = await parseLeafFromMintV1Transaction(u, sent.sigBytes);
+        assetId = String(leaf.id);
+      } catch (e) {
+        errors.push(`leaf parse: ${e.message || e}`);
+      }
+      return send(res, 200, {
+        signature, standard: "bubblegum-cnft", asset_id: assetId,
+        tree, to, name: meta.name,
+        status: sent.status, warnings: errors,
+      });
+    } catch (e) {
+      errors.push(`bubblegum: ${e.message || e}`);
+    }
+  } else {
+    errors.push("bubblegum: MERKLE_TREE_ADDRESS not set");
+  }
+  // §6.3 fallback: standard Metaplex Token-Metadata NFT (same
+  // hosted URI — it satisfies the 200-byte cap by construction).
+  try {
+    const { createNft } = require("@metaplex-foundation/mpl-token-metadata");
+    const mint = generateSigner(u);
+    const builder = await createNft(u, {
+      mint, name: truncateBytes(meta.name, 32), uri,
+      sellerFeeBasisPoints: percentAmount(0),
+    });
+    const sent = await umiSendAndPoll(builder, u);
+    return send(res, 200, {
+      signature: sent.signature, standard: "token-metadata",
+      asset_id: String(mint.publicKey), mint: String(mint.publicKey),
+      tree: tree || null, to, name: meta.name,
+      status: sent.status, warnings: errors,
+    });
+  } catch (e) {
+    return send(res, 500, {
+      error: `trophy mint failed on both paths: ${e.message || e}`,
+      warnings: errors,
+    });
+  }
+}
+
 async function handleTxStatus(req, res) {
   const url = new URL(req.url, "http://127.0.0.1");
   const signature = url.searchParams.get("signature");
@@ -302,6 +578,20 @@ async function handleTxStatus(req, res) {
   });
 }
 
+// CLI: render the trophy artwork template to a PNG file and exit
+// (used to produce the artwork files the metadata JSON points
+// at):  node index.js --render-trophy <out.png>
+if (process.argv[2] === "--render-trophy") {
+  const out = process.argv[3];
+  if (!out) {
+    console.error("usage: node index.js --render-trophy <out.png>");
+    process.exit(2);
+  }
+  fs.writeFileSync(out, trophyPng());
+  console.log(`trophy artwork written to ${out}`);
+  process.exit(0);
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     if (TOKEN && req.headers["x-sidecar-token"] !== TOKEN) {
@@ -321,9 +611,7 @@ const server = http.createServer(async (req, res) => {
       return await handleTransfer(req, res);
     }
     if (req.method === "POST" && path === "/mint-trophy") {
-      return send(res, 501, {
-        error: "trophy mint lands at the Day-4 tech gate (spec §6.3)",
-      });
+      return await handleMintTrophy(req, res);
     }
     send(res, 404, { error: "not found" });
   } catch (e) {
