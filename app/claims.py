@@ -36,7 +36,16 @@ from . import db as dbmod
 from . import ledger as ledger_mod
 from . import solana_client
 
-CLAIM_STATES = ("CLAIMABLE", "CLAIM_REQUESTED", "SENT", "CONFIRMED", "EXPIRED")
+CLAIM_STATES = ("CLAIMABLE", "CLAIM_REQUESTED", "SENDING", "SENT",
+                "CONFIRMED", "EXPIRED")
+
+# Lane-1 audit fix: execution first moves CLAIM_REQUESTED -> SENDING
+# in the same BEGIN IMMEDIATE transaction that writes the PENDING
+# PAYOUT ledger row (record-before-send, ref FB-PAY:<claim_id>).
+# A SENDING claim whose payout row is younger than this lease may
+# have a live executor mid-send and is left alone; an older one is
+# recovered by chain adoption (see _recover_sending).
+SENDING_LEASE_SECONDS = 300
 
 
 class ClaimError(Exception):
@@ -236,27 +245,46 @@ def _sig_text(signature):
 
 def mark_sent(claim_id, tx_sig, db_path=None):
     """Claim executor (Day 6): the sidecar transfer was sent. Moves
-    CLAIM_REQUESTED -> SENT and writes the PAYOUT ledger row — one
-    public ledger entry per claim (§4.5). The ledger's partial
-    unique index is the second barrier: a duplicate PAYOUT row for
-    this (league, wallet) raises instead of double-paying."""
-    conn = dbmod.connect(db_path)
-    cur = conn.execute(
-        "UPDATE claims SET state='SENT', payout_tx_sig=?"
-        " WHERE id=? AND state='CLAIM_REQUESTED'",
-        (tx_sig, claim_id),
-    )
-    if cur.rowcount != 1:
-        conn.rollback()
-        raise ClaimError("claim is not in CLAIM_REQUESTED state")
+    CLAIM_REQUESTED (or SENDING, when the record-before-send gate
+    already ran) -> SENT and settles the PAYOUT ledger row — one
+    public ledger entry per claim (§4.5). When the executor's
+    PENDING row already exists it is reused and stamped SENT with
+    the signature; a row carrying a DIFFERENT signature raises
+    instead of double-paying."""
     claim = get_claim(claim_id, db_path=db_path)
-    conn.execute(
-        "INSERT INTO money_ledger(league_id, kind, wallet, amount, asset,"
-        " tx_sig, state, created_at) VALUES (?,?,?,?,?,?,?,?)",
-        (claim["league_id"], "PAYOUT", claim["wallet"], claim["amount"],
-         claim["asset"], tx_sig, "SENT", int(time.time())),
-    )
-    conn.commit()
+    if claim is None:
+        raise ClaimError("claim not found")
+    if claim["state"] not in ("CLAIM_REQUESTED", "SENDING"):
+        raise ClaimError("claim is not in CLAIM_REQUESTED state")
+    ref = ledger_mod.outflow_ref("PAYOUT", claim_id)
+    conn = dbmod.connect(db_path)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = conn.execute(
+            "UPDATE claims SET state='SENT', payout_tx_sig=?"
+            " WHERE id=? AND state IN ('CLAIM_REQUESTED', 'SENDING')",
+            (tx_sig, claim_id),
+        )
+        if cur.rowcount != 1:
+            conn.rollback()
+            raise ClaimError("claim is not in CLAIM_REQUESTED state")
+        row, _created = ledger_mod.prepare_outflow_on(
+            conn, ref, claim["league_id"], "PAYOUT", claim["wallet"],
+            claim["amount"], claim["asset"], int(time.time()))
+        if row["tx_sig"] and row["tx_sig"] != tx_sig:
+            conn.rollback()
+            raise ClaimError(
+                "a different payout transfer is already recorded"
+                " for this claim")
+        conn.execute(
+            "UPDATE money_ledger SET state='SENT', tx_sig=? WHERE id=?",
+            (tx_sig, row["id"]))
+        conn.commit()
+    except ClaimError:
+        raise
+    except Exception:
+        conn.rollback()
+        raise
     return get_claim(claim_id, db_path=db_path)
 
 
@@ -298,7 +326,128 @@ def _default_confirmer(signature):
         return False
 
 
-def execute_claim(claim_id, sidecar=None, db_path=None, confirmer=None):
+def _revert_sending(claim_id, db_path=None):
+    """Release a SENDING claim back to CLAIM_REQUESTED when the
+    send provably never happened (no signature recorded)."""
+    conn = dbmod.connect(db_path)
+    conn.execute(
+        "UPDATE claims SET state='CLAIM_REQUESTED' WHERE id=?"
+        " AND state='SENDING'", (claim_id,))
+    conn.commit()
+
+
+def _mirror_payout(claim_id, row, db_path=None):
+    """Reflect a PAYOUT ledger row's outcome onto its claim:
+    SENDING -> SENT with the row's signature, then CONFIRMED when
+    the row is CONFIRMED."""
+    if not row or not row["tx_sig"]:
+        return get_claim(claim_id, db_path=db_path)
+    conn = dbmod.connect(db_path)
+    conn.execute(
+        "UPDATE claims SET state='SENT', payout_tx_sig=? WHERE id=?"
+        " AND state='SENDING'", (row["tx_sig"], claim_id))
+    conn.commit()
+    if row["state"] == "CONFIRMED":
+        return mark_confirmed(claim_id, db_path=db_path)
+    return get_claim(claim_id, db_path=db_path)
+
+
+def _execute_requested(claim, client, confirm, finder, db_path, now):
+    """The CLAIM_REQUESTED path: gate + record, then send.
+
+    The conditional CLAIM_REQUESTED -> SENDING update and the
+    PENDING PAYOUT row are written in ONE BEGIN IMMEDIATE
+    transaction — a concurrent second executor fails the gate and
+    returns None before any transfer is instructed (Lane-1 audit
+    finding 1). The transfer itself carries memo=FB-PAY:<claim_id>
+    so it is discoverable on chain (finding 2).
+    """
+    claim_id = claim["id"]
+    ref = ledger_mod.outflow_ref("PAYOUT", claim_id)
+    conn = dbmod.connect(db_path)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        cur = conn.execute(
+            "UPDATE claims SET state='SENDING' WHERE id=?"
+            " AND state='CLAIM_REQUESTED'", (claim_id,))
+        if cur.rowcount != 1:
+            conn.rollback()
+            return None
+        row, created = ledger_mod.prepare_outflow_on(
+            conn, ref, claim["league_id"], "PAYOUT", claim["wallet"],
+            claim["amount"], claim["asset"], now)
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    try:
+        out = ledger_mod.execute_outflow(
+            row["id"], ref, client, confirm, finder=finder,
+            scan_first=not created, db_path=db_path)
+    except Exception:
+        current = ledger_mod.get_outflow_row(row["id"], db_path=db_path)
+        if current is not None and current["tx_sig"]:
+            _mirror_payout(claim_id, current, db_path=db_path)
+        else:
+            _revert_sending(claim_id, db_path=db_path)
+        raise
+    return _mirror_payout(claim_id, out, db_path=db_path)
+
+
+def _recover_sending(claim, client, confirm, finder, db_path, now):
+    """Recover a claim left in SENDING by a crashed/interrupted
+    executor. Returns the claim when handled, or None after
+    reverting it to CLAIM_REQUESTED for a fresh attempt.
+
+    - Payout row carries a signature: mirror it and run only the
+      confirmation leg — never a second transfer.
+    - No signature and the row is younger than the lease: another
+      executor may be mid-send; leave the claim untouched.
+    - No signature and the row is stale: take over via
+      execute_outflow with a chain scan first, so a transfer that
+      did leave before the crash is ADOPTED, not duplicated.
+    """
+    claim_id = claim["id"]
+    ref = ledger_mod.outflow_ref("PAYOUT", claim_id)
+    conn = dbmod.connect(db_path)
+    row = conn.execute(
+        "SELECT * FROM money_ledger WHERE ref=?", (ref,)).fetchone()
+    if row is None:
+        row = conn.execute(
+            "SELECT * FROM money_ledger WHERE league_id=? AND wallet=?"
+            " AND kind='PAYOUT'",
+            (claim["league_id"], claim["wallet"])).fetchone()
+    if row is None:
+        # The gate commits the row with the transition, so this is
+        # unreachable by construction; release defensively.
+        _revert_sending(claim_id, db_path=db_path)
+        return None
+    row = dict(row)
+    if row["tx_sig"]:
+        _mirror_payout(claim_id, row, db_path=db_path)
+        out = ledger_mod.execute_outflow(
+            row["id"], ref, client, confirm, db_path=db_path)
+        if out["state"] == "CONFIRMED":
+            return mark_confirmed(claim_id, db_path=db_path)
+        return get_claim(claim_id, db_path=db_path)
+    if now - int(row["created_at"]) < SENDING_LEASE_SECONDS:
+        return claim
+    try:
+        out = ledger_mod.execute_outflow(
+            row["id"], ref, client, confirm, finder=finder,
+            scan_first=True, db_path=db_path)
+    except Exception:
+        current = ledger_mod.get_outflow_row(row["id"], db_path=db_path)
+        if current is not None and current["tx_sig"]:
+            _mirror_payout(claim_id, current, db_path=db_path)
+        else:
+            _revert_sending(claim_id, db_path=db_path)
+        raise
+    return _mirror_payout(claim_id, out, db_path=db_path)
+
+
+def execute_claim(claim_id, sidecar=None, db_path=None, confirmer=None,
+                  finder=None, now=None):
     """The claim executor (§8.2): for a CLAIM_REQUESTED claim,
     instruct the pot sidecar to transfer the exact claim amount to
     the winner's wallet, then mark SENT (PAYOUT ledger row) and
@@ -306,14 +455,18 @@ def execute_claim(claim_id, sidecar=None, db_path=None, confirmer=None):
     the pot wallet's SOL float by the sidecar — the transfer is
     for the full claim amount, never amount-minus-fee (§4.2).
 
-    Exactly once: only a CLAIM_REQUESTED claim can instruct a
-    transfer, and request_claim() can produce that state exactly
-    once. Re-running the executor on a SENT claim only polls for
-    confirmation; on a CONFIRMED claim it is a no-op. If a PAYOUT
-    ledger row already exists (a previous run sent the transfer
-    and wrote the row, then died before updating the claim), the
-    row's signature is adopted — never a second transfer.
+    Exactly once, record-before-send (Lane-1 audit findings 1-2):
+    execution moves CLAIM_REQUESTED -> SENDING and writes the
+    PENDING PAYOUT row in one BEGIN IMMEDIATE transaction, so a
+    concurrent executor never reaches the send; the transfer
+    carries the row's ref as its on-chain memo, so a send whose
+    response was lost is found by ref on retry and ADOPTED —
+    never sent twice. Re-running the executor on a SENT claim
+    only polls for confirmation; on a CONFIRMED claim it is a
+    no-op. `finder` (ref, to, amount_base, asset) -> signature is
+    injectable for tests and defaults to the chain scan.
     """
+    now = int(time.time()) if now is None else int(now)
     claim = get_claim(claim_id, db_path=db_path)
     if claim is None:
         raise ClaimError("claim not found")
@@ -324,36 +477,24 @@ def execute_claim(claim_id, sidecar=None, db_path=None, confirmer=None):
             "claim has not been requested — the winner must sign"
             " the claim message first (§3.5)")
     confirm = confirmer or _default_confirmer
-    if claim["state"] == "CLAIM_REQUESTED":
-        conn = dbmod.connect(db_path)
-        row = conn.execute(
-            "SELECT tx_sig FROM money_ledger WHERE league_id=?"
-            " AND wallet=? AND kind='PAYOUT'",
-            (claim["league_id"], claim["wallet"])).fetchone()
-        if row is not None and row["tx_sig"]:
-            conn.execute(
-                "UPDATE claims SET state='SENT', payout_tx_sig=?"
-                " WHERE id=? AND state='CLAIM_REQUESTED'",
-                (row["tx_sig"], claim_id))
-            conn.commit()
-            claim = get_claim(claim_id, db_path=db_path)
-        else:
-            client = sidecar if sidecar is not None \
-                else solana_client.SidecarClient()
-            result = client.transfer(
-                claim["wallet"],
-                ledger_mod.format_amount(claim["amount"], claim["asset"]),
-                claim["asset"], kind="PAYOUT")
-            signature = result.get("signature") \
-                if isinstance(result, dict) else None
-            if not signature:
-                raise ClaimError(f"sidecar transfer failed: {result}")
-            claim = mark_sent(claim_id, signature, db_path=db_path)
-    # claim is SENT here: poll for confirmation.
-    if claim["state"] == "SENT" and claim.get("payout_tx_sig"):
-        if confirm(claim["payout_tx_sig"]):
+    client = sidecar if sidecar is not None \
+        else solana_client.SidecarClient()
+    if claim["state"] == "SENT":
+        if claim.get("payout_tx_sig") and confirm(claim["payout_tx_sig"]):
             claim = mark_confirmed(claim_id, db_path=db_path)
-    return claim
+        return claim
+    if claim["state"] == "SENDING":
+        handled = _recover_sending(claim, client, confirm, finder,
+                                   db_path, now)
+        if handled is not None:
+            return handled
+        claim = get_claim(claim_id, db_path=db_path)
+    result = _execute_requested(claim, client, confirm, finder,
+                                db_path, now)
+    if result is None:
+        # A concurrent executor won the SENDING gate.
+        return get_claim(claim_id, db_path=db_path)
+    return result
 
 
 def confirm_pending_claims(db_path=None, confirmer=None):

@@ -35,6 +35,11 @@ Settlement is idempotent the same way league settlement is:
 duel_meta.settled_at marks it done, the RAKE/PAYOUT ledger
 partial unique index is the second barrier, and refunds key off
 each wallet's REFUND row exactly like the league refund runner.
+The money legs are record-before-send (Lane-1 audit finding 3):
+the RAKE / REFUND ledger rows are written PENDING with their
+on-chain refs before the sidecar is instructed, under the
+per-league lock, and a lost transfer response is recovered by
+adopting the on-chain transfer by ref — never by sending twice.
 """
 import secrets
 import time
@@ -193,7 +198,7 @@ def record_stake(duel_id, wallet, tx_sig, amount_base, db_path=None,
 
 
 def expire_unaccepted_duels(sidecar=None, db_path=None, now=None,
-                            confirmer=None):
+                            confirmer=None, finder=None):
     """The 48-hour exit (§2.7, §3.7): a duel still in LOBBY past
     its accept window is cancelled; the creator's stake, if one
     was paid, is refunded in full by the shared refund runner —
@@ -211,7 +216,7 @@ def expire_unaccepted_duels(sidecar=None, db_path=None, now=None,
         conn.commit()
         result = settlement_mod.refund_league(
             duel["id"], sidecar=sidecar, db_path=db_path, now=now,
-            confirmer=confirmer)
+            confirmer=confirmer, finder=finder)
         actions.append({"duel_id": duel["id"], "action": "expired",
                         "refunds": result["refunds"]})
     return actions
@@ -240,7 +245,7 @@ def duel_scores(duel_id, db_path=None):
 
 
 def settle_duel(duel_id, sidecar=None, db_path=None, now=None,
-                confirmer=None):
+                confirmer=None, finder=None):
     """Settle one duel (§2.7, §3.6). Runs on a duel whose round
     has closed (state SETTLING, made by the boundary settler).
 
@@ -288,10 +293,12 @@ def settle_duel(duel_id, sidecar=None, db_path=None, now=None,
 
     if margin <= NEAR_TIE_PP + _EPS:
         # DRAW (§2.7): full automatic refunds, no rake, no claims.
-        refunds = _refund_stakes(duel, client, confirm,
-                                 db_path=db_path, now=now)
-        _finish(duel_id, "DRAW", None, margin, db_path=db_path,
-                now=now)
+        with ledger.league_lock(duel_id, db_path=db_path):
+            refunds = _refund_stakes(duel, client, confirm,
+                                     finder=finder, db_path=db_path,
+                                     now=now)
+            _finish(duel_id, "DRAW", None, margin, db_path=db_path,
+                    now=now)
         result.update({"outcome": "DRAW", "winner": None, "rake": 0,
                        "prize": 0, "refunds": refunds, "claims": []})
         return result
@@ -304,32 +311,17 @@ def settle_duel(duel_id, sidecar=None, db_path=None, now=None,
         house = solana_client.house_wallet_address()
         if not house:
             raise DuelError("house wallet is not configured")
-        rows = [r for r in ledger.list_rows(duel_id, db_path=db_path)
-                if r["kind"] == "RAKE"]
-        if rows:
-            result["rake_tx"] = rows[0]["tx_sig"]
-            result["rake_state"] = rows[0]["state"]
-        else:
-            sent = client.transfer(
-                house, ledger.format_amount(rake, asset), asset,
-                kind="RAKE")
-            signature = sent.get("signature") \
-                if isinstance(sent, dict) else None
-            if not signature:
-                raise DuelError(f"rake transfer failed: {sent}")
-            row_id = ledger.append_row(
-                duel_id, "RAKE", house, rake, asset, tx_sig=signature,
-                state="SENT", db_path=db_path, now=now)
-            state = "SENT"
-            if confirm(signature):
-                conn = dbmod.connect(db_path)
-                conn.execute(
-                    "UPDATE money_ledger SET state='CONFIRMED'"
-                    " WHERE id=?", (row_id,))
-                conn.commit()
-                state = "CONFIRMED"
-            result["rake_tx"] = signature
-            result["rake_state"] = state
+        # Record-before-send, same pattern as league rake.
+        ref = ledger.outflow_ref("RAKE", duel_id)
+        with ledger.league_lock(duel_id, db_path=db_path):
+            row, created = ledger.prepare_outflow(
+                ref, duel_id, "RAKE", house, rake, asset,
+                db_path=db_path, now=now)
+            out = ledger.execute_outflow(
+                row["id"], ref, client, confirm, finder=finder,
+                scan_first=not created, db_path=db_path)
+        result["rake_tx"] = out["tx_sig"]
+        result["rake_state"] = out["state"]
     # The winner's prize: a claim record only (Directive 7).
     try:
         claim = claims_mod.create_claim(
@@ -347,42 +339,18 @@ def settle_duel(duel_id, sidecar=None, db_path=None, now=None,
     return result
 
 
-def _refund_stakes(duel, client, confirm, db_path=None, now=None):
-    """Refund both stakes in full (§2.7 draw, §4.4). Exactly once
-    per wallet: the REFUND row is written when the refund is
-    sent, and a later pass finds it and sends nothing — the same
-    discipline as settlement.refund_league."""
+def _refund_stakes(duel, client, confirm, finder=None, db_path=None,
+                   now=None):
+    """Refund both stakes in full (§2.7 draw, §4.4) — plus any
+    STRANDED payment recorded against the duel. Exactly once per
+    source row, record-before-send via the shared refund
+    machinery (settlement._refund_source_rows): the REFUND row
+    (ref FB-REF:<source row id>) is written before the transfer
+    is sent, and a later pass finds it and sends nothing."""
+    from . import settlement as settlement_mod
     rows = ledger.list_rows(duel["id"], db_path=db_path)
-    refunded = {r["wallet"] for r in rows if r["kind"] == "REFUND"}
-    sent = []
-    for row in rows:
-        if row["kind"] != "ENTRY" or row["wallet"] in refunded:
-            continue
-        if row["state"] not in ledger.COUNTED_STATES:
-            continue
-        result = client.transfer(
-            row["wallet"],
-            ledger.format_amount(row["amount"], row["asset"]),
-            row["asset"], kind="REFUND")
-        signature = result.get("signature") \
-            if isinstance(result, dict) else None
-        if not signature:
-            raise DuelError(f"draw refund transfer failed: {result}")
-        row_id = ledger.append_row(
-            duel["id"], "REFUND", row["wallet"], row["amount"],
-            row["asset"], tx_sig=signature, state="SENT",
-            db_path=db_path, now=now)
-        state = "SENT"
-        if confirm(signature):
-            conn = dbmod.connect(db_path)
-            conn.execute(
-                "UPDATE money_ledger SET state='CONFIRMED' WHERE id=?",
-                (row_id,))
-            conn.commit()
-            state = "CONFIRMED"
-        sent.append({"wallet": row["wallet"], "amount": row["amount"],
-                     "asset": row["asset"], "tx_sig": signature,
-                     "state": state})
+    sent, _already = settlement_mod._refund_source_rows(
+        duel["id"], rows, client, confirm, finder, db_path, now)
     return sent
 
 
@@ -415,7 +383,7 @@ def _settled_summary(duel, db_path=None):
 
 
 def settle_ready_duels(sidecar=None, db_path=None, now=None,
-                       confirmer=None):
+                       confirmer=None, finder=None):
     """The §8.2 duel settler: settle every duel sitting in
     SETTLING. A duel whose round is dispute-paused never reaches
     SETTLING, so it is not seen here. Returns one entry per duel
@@ -425,7 +393,7 @@ def settle_ready_duels(sidecar=None, db_path=None, now=None,
         try:
             out.append(settle_duel(
                 duel["id"], sidecar=sidecar, db_path=db_path,
-                now=now, confirmer=confirmer))
+                now=now, confirmer=confirmer, finder=finder))
         except (DuelError, LeagueError, solana_client.SidecarError) as e:
             out.append({"duel_id": duel["id"], "error": str(e)})
     return out

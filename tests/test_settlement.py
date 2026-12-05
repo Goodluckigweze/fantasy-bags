@@ -55,9 +55,10 @@ class MoneySidecar(FakeSidecar):
         self.transfers = []
         self.mints = []
 
-    def transfer(self, to, amount, asset, kind=None):
+    def transfer(self, to, amount, asset, kind=None, memo=None):
         self.transfers.append({"to": to, "amount": amount,
-                               "asset": asset, "kind": kind})
+                               "asset": asset, "kind": kind,
+                               "memo": memo})
         return {"signature": f"FakeTx{len(self.transfers)}",
                 "status": "confirmed"}
 

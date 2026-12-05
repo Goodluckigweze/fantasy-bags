@@ -56,6 +56,21 @@ const CLUSTER = process.env.SOLANA_CLUSTER || "devnet";
 const TOKEN = process.env.SIDECAR_TOKEN || "";
 const USDC_MINT = process.env.USDC_MINT || "";
 
+// Fail closed (Lane-1 audit finding 5): the sidecar holds the pot
+// keypair, so without a shared token it must never serve at all —
+// previously an unset SIDECAR_TOKEN silently disabled the request
+// auth check and left every signing endpoint open. Checked before
+// anything else loads so the refusal is unambiguous. (The
+// --render-trophy CLI below is a pure local file render with no
+// server and no signing, and stays usable without a token.)
+if (!TOKEN && !process.argv.includes("--render-trophy")) {
+  console.error(
+    "SIDECAR_TOKEN is not set — refusing to start: the sidecar"
+      + " never serves unauthenticated"
+  );
+  process.exit(1);
+}
+
 function loadKeypair() {
   const path = process.env.POT_KEYPAIR_PATH;
   if (!path) throw new Error("POT_KEYPAIR_PATH not set");
@@ -225,12 +240,25 @@ async function handleMemo(req, res) {
 }
 
 async function handleTransfer(req, res) {
-  const { to, amount, asset } = await readBody(req);
+  const { to, amount, asset, memo } = await readBody(req);
   if (!to || amount == null) {
     return send(res, 400, { error: "to and amount required" });
   }
   const dest = new PublicKey(to);
   const tx = new Transaction();
+  if (typeof memo === "string" && memo) {
+    // The pot-outflow reference (FB-PAY:<claim> / FB-RAKE:<league>
+    // / FB-REF:<row>): written on chain so the transfer is
+    // discoverable by reference and the executor can ADOPT it
+    // after a lost response instead of ever sending it twice.
+    tx.add(
+      new TransactionInstruction({
+        keys: [{ pubkey: pot.publicKey, isSigner: true, isWritable: false }],
+        programId: MEMO_PROGRAM_ID,
+        data: Buffer.from(memo, "utf8"),
+      })
+    );
+  }
   if ((asset || "SOL").toUpperCase() === "SOL") {
     tx.add(
       SystemProgram.transfer({
@@ -594,7 +622,7 @@ if (process.argv[2] === "--render-trophy") {
 
 const server = http.createServer(async (req, res) => {
   try {
-    if (TOKEN && req.headers["x-sidecar-token"] !== TOKEN) {
+    if (req.headers["x-sidecar-token"] !== TOKEN) {
       return send(res, 401, { error: "bad sidecar token" });
     }
     const path = req.url.split("?")[0];

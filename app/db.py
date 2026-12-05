@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS money_ledger (
     asset TEXT NOT NULL,
     tx_sig TEXT,
     state TEXT NOT NULL DEFAULT 'CONFIRMED',
+    ref TEXT,
     created_at INTEGER NOT NULL
 );
 -- Second exactly-once barrier for prize/rake money (§3.5 step 4,
@@ -337,6 +338,18 @@ def _migrate(conn):
     if league_cols and "duration_days" not in league_cols:
         conn.execute(
             "ALTER TABLE leagues ADD COLUMN duration_days INTEGER")
+    # Lane-1 audit fix (record-before-send pot outflows): every
+    # outflow ledger row carries a unique reference that is also
+    # written on chain as the transfer memo, so a sent-but-unrecorded
+    # transfer is discoverable and adoptable instead of duplicated.
+    ledger_cols = {r["name"] for r in conn.execute(
+        "PRAGMA table_info(money_ledger)").fetchall()}
+    if ledger_cols and "ref" not in ledger_cols:
+        conn.execute("ALTER TABLE money_ledger ADD COLUMN ref TEXT")
+    if ledger_cols:
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_ref"
+            " ON money_ledger (ref) WHERE ref IS NOT NULL")
     # Day 7: pre-Day-7 picks tables carry a blanket
     # UNIQUE(league_id, asset_key) from the CREATE TABLE text.
     # That forbids a swapped-out asset ever being picked up again

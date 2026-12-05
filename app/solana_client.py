@@ -110,12 +110,18 @@ class SidecarClient:
         self.base = f"http://127.0.0.1:{self.port}"
 
     def _call(self, method, path, payload=None, timeout=30):
+        # Fail closed (Lane-1 audit finding 5): the sidecar refuses
+        # to run without a token, and a client without one must never
+        # silently call signing endpoints unauthenticated.
+        if not self.token:
+            raise SidecarError(
+                "SIDECAR_TOKEN is not configured — refusing to call"
+                " the sidecar unauthenticated")
         data = json.dumps(payload).encode() if payload is not None else None
         req = urllib.request.Request(self.base + path, data=data, method=method)
         if data is not None:
             req.add_header("Content-Type", "application/json")
-        if self.token:
-            req.add_header("x-sidecar-token", self.token)
+        req.add_header("x-sidecar-token", self.token)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return json.loads(resp.read().decode("utf-8"))
@@ -128,10 +134,14 @@ class SidecarClient:
     def memo(self, memo_text):
         return self._call("POST", "/memo", {"memo_text": memo_text})
 
-    def transfer(self, to, amount_human, asset, kind=None):
+    def transfer(self, to, amount_human, asset, kind=None, memo=None):
         payload = {"to": to, "amount": amount_human, "asset": asset}
         if kind:
             payload["kind"] = kind
+        if memo:
+            # The outflow reference, written on chain by the sidecar
+            # so the transfer is discoverable + adoptable by ref.
+            payload["memo"] = memo
         return self._call("POST", "/transfer", payload)
 
     def tx_status(self, signature):
@@ -179,9 +189,12 @@ def rpc_call(method, params, url=None, timeout=30, retries=3):
     raise RPCError(f"RPC {method} failed after {retries} tries: {last_error}")
 
 
-def get_signatures_for_address(address, limit=50, url=None):
+def get_signatures_for_address(address, limit=50, url=None, before=None):
+    options = {"limit": limit}
+    if before:
+        options["before"] = before
     return rpc_call(
-        "getSignaturesForAddress", [address, {"limit": limit}], url=url
+        "getSignaturesForAddress", [address, options], url=url
     ) or []
 
 
@@ -322,16 +335,125 @@ def verify_entry_tx(tx, league, wallet):
     return None
 
 
-def find_entry_payment(league, wallet, url=None, limit=50):
+def find_entry_payment(league, wallet, url=None, limit=50,
+                       max_signatures=500):
     """Scan the league reference key's signatures for this wallet's
     verified entry payment (§3.2 step 4). Returns the verification
-    dict or None."""
-    for entry in get_signatures_for_address(league["reference_key"],
-                                           limit=limit, url=url):
-        if entry.get("err") is not None:
-            continue
-        tx = get_transaction(entry["signature"], url=url)
-        found = verify_entry_tx(tx, league, wallet)
-        if found:
-            return found
+    dict or None.
+
+    Paginates with the `before` cursor (Lane-1 audit finding 8):
+    the reference key is effectively public, so cheap spam
+    transactions mentioning it must not be able to push a real
+    payment out of a single 50-signature window. The scan is
+    bounded at max_signatures so a flooded key cannot make the
+    poller run forever.
+    """
+    seen = set()
+    before = None
+    scanned = 0
+    while scanned < max_signatures:
+        page = get_signatures_for_address(league["reference_key"],
+                                          limit=limit, url=url,
+                                          before=before)
+        fresh = [e for e in page if e.get("signature") not in seen]
+        if not fresh:
+            break
+        for entry in fresh:
+            seen.add(entry["signature"])
+            scanned += 1
+            if entry.get("err") is not None:
+                continue
+            tx = get_transaction(entry["signature"], url=url)
+            found = verify_entry_tx(tx, league, wallet)
+            if found:
+                return found
+        if len(page) < limit:
+            break
+        before = page[-1]["signature"]
+    return None
+
+
+def _verify_outflow_tx(tx, reference, to, amount_base, asset):
+    """Check one parsed transaction is the recorded pot outflow:
+    a successful transfer FROM the pot wallet TO `to` of exactly
+    `amount_base` of `asset`, carrying a memo exactly equal to the
+    outflow reference. Returns the signature or None."""
+    if not tx or not tx.get("meta") or tx["meta"].get("err") is not None:
+        return None
+    message = tx["transaction"]["message"]
+    meta = tx["meta"]
+    memo_ok = False
+    for ix in message.get("instructions", []):
+        if (ix.get("programId") == MEMO_PROGRAM_ID
+                and ix.get("parsed") == reference):
+            memo_ok = True
+            break
+    if not memo_ok:
+        return None
+    pot = pot_wallet_address()
+    amount = int(amount_base)
+    if asset == "SOL":
+        for ix in message.get("instructions", []):
+            parsed = ix.get("parsed")
+            if not isinstance(parsed, dict):
+                continue
+            if parsed.get("type") != "transfer":
+                continue
+            info = parsed.get("info", {})
+            if (info.get("source") == pot
+                    and info.get("destination") == to
+                    and int(info.get("lamports", -1)) == amount):
+                return tx["transaction"]["signatures"][0]
+        return None
+    if asset == "USDC":
+        mint = usdc_mint()
+        if not mint:
+            return None
+        deltas = {}
+        for side, sign in (("preTokenBalances", -1),
+                           ("postTokenBalances", 1)):
+            for bal in meta.get(side) or []:
+                if bal.get("mint") != mint:
+                    continue
+                owner = bal.get("owner")
+                deltas[owner] = deltas.get(owner, 0) + sign * int(
+                    bal["uiTokenAmount"]["amount"])
+        if deltas.get(pot) == -amount and deltas.get(to) == amount:
+            return tx["transaction"]["signatures"][0]
+        return None
+    return None
+
+
+def find_outflow_transfer(reference, to, amount_base, asset, url=None,
+                          limit=50, max_signatures=500):
+    """Search the pot wallet's recent signatures for the transfer
+    recorded under `reference` (Lane-1 audit findings 1-3).
+
+    Used by the outflow executor to ADOPT a transfer that already
+    happened (e.g. the sidecar sent it but the response was lost)
+    instead of sending a second one. Returns the signature or None.
+    """
+    seen = set()
+    before = None
+    scanned = 0
+    pot = pot_wallet_address()
+    while scanned < max_signatures:
+        page = get_signatures_for_address(pot, limit=limit, url=url,
+                                          before=before)
+        fresh = [e for e in page if e.get("signature") not in seen]
+        if not fresh:
+            break
+        for entry in fresh:
+            seen.add(entry["signature"])
+            scanned += 1
+            if entry.get("err") is not None:
+                continue
+            tx = get_transaction(entry["signature"], url=url)
+            sig = _verify_outflow_tx(tx, reference, to, amount_base,
+                                     asset)
+            if sig:
+                return sig
+        if len(page) < limit:
+            break
+        before = page[-1]["signature"]
     return None

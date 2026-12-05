@@ -164,6 +164,19 @@ def make_swap(league_id, wallet, out_asset_key, in_asset_key,
     boundary = status["boundary_ts"]
     try:
         conn.execute("BEGIN IMMEDIATE")
+        # Re-check the swap cap INSIDE the write transaction
+        # (Lane-1 audit finding 9): the swaps_remaining() check
+        # above ran on another connection, so two concurrent swaps
+        # could both pass it and both land. Under BEGIN IMMEDIATE
+        # the count is serialized — the second swap sees the
+        # first one's row and is refused.
+        used = conn.execute(
+            "SELECT COUNT(*) AS n FROM swaps WHERE league_id=?"
+            " AND wallet=?", (league_id, wallet)).fetchone()["n"]
+        if used >= MAX_SWAPS:
+            raise SwapError(
+                f"you have used your {MAX_SWAPS} swaps for this season"
+                " (§2.5)")
         out_pick = _active_pick(conn, league_id, wallet, out_asset_key)
         if out_pick is None:
             raise SwapError(

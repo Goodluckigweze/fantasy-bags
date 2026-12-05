@@ -29,6 +29,15 @@ rake-free, executed by the refund runner for CANCELLED leagues —
 they return the player's own money and never use the claim flow.
 Each refund is keyed to the wallet's single ENTRY row, so a
 second runner pass finds the REFUND row and sends nothing.
+
+Lane-1 audit fixes: every outflow here (rake, refunds) is
+record-before-send via app.ledger.prepare_outflow/execute_outflow
+— the ledger row exists in PENDING state with its on-chain ref
+BEFORE the sidecar is instructed, the per-league lock serializes
+the money sections, and a transfer whose response was lost is
+adopted from the chain by ref instead of being sent twice.
+Verified payments that could not be seated are STRANDED rows;
+they are never prize money and the refund runner returns them.
 """
 import time
 
@@ -56,20 +65,17 @@ def _default_confirmer(signature):
         return False
 
 
-def _set_ledger_state(row_id, state, db_path=None):
-    conn = dbmod.connect(db_path)
-    conn.execute("UPDATE money_ledger SET state=? WHERE id=?",
-                 (state, row_id))
-    conn.commit()
-
-
 def league_pot(league, db_path=None):
-    """The pot settlement splits, in smallest units: verified
-    ledger inflows (SEED + ENTRY rows in a counted state, §4.5).
+    """The pot settlement splits, in smallest units: SEED + ENTRY
+    rows in a counted state (§4.5). STRANDED rows are excluded —
+    that money sits in the pot wallet but was never seated, so it
+    is not prize money; the refund runner returns it to its payer.
     A free league whose seed was recorded only on the league row
     falls back to seed_amount."""
-    accounting = ledger.pot_accounting(league["id"], db_path=db_path)
-    pot = accounting["inflows"]
+    rows = ledger.list_rows(league["id"], db_path=db_path)
+    pot = sum(r["amount"] for r in rows
+              if r["kind"] in ("SEED", "ENTRY")
+              and r["state"] in ledger.COUNTED_STATES)
     if pot == 0 and league.get("seed_amount"):
         pot = int(league["seed_amount"])
     return pot
@@ -78,7 +84,7 @@ def league_pot(league, db_path=None):
 # --- settlement -------------------------------------------------------------
 
 def settle_league(league_id, sidecar=None, db_path=None, now=None,
-                  confirmer=None):
+                  confirmer=None, finder=None):
     """Settle one league (§3.5). Works on SETTLING leagues; on a
     SETTLED league it fills any missing piece (e.g. a trophy mint
     that failed on the first pass) and otherwise changes nothing.
@@ -123,37 +129,24 @@ def settle_league(league_id, sidecar=None, db_path=None, now=None,
               "trophy": None, "trophy_error": None}
 
     # 3. Rake — automatic transfer to the house wallet (paid only).
+    # Record-before-send under the per-league lock: the PENDING
+    # RAKE row (ref FB-RAKE:<league_id>) exists before the sidecar
+    # is instructed and the transfer carries the ref as its memo,
+    # so a lost response is recovered by adoption, never re-sent.
     if paid and rake > 0:
         house = solana_client.house_wallet_address()
         if not house:
             raise SettlementError("house wallet is not configured")
-        rows = [r for r in ledger.list_rows(league_id, db_path=db_path)
-                if r["kind"] == "RAKE"]
-        if rows:
-            row = rows[0]
-            result["rake_tx"] = row["tx_sig"]
-            if row["state"] == "SENT" and row["tx_sig"] \
-                    and confirm(row["tx_sig"]):
-                _set_ledger_state(row["id"], "CONFIRMED", db_path=db_path)
-                row = dict(row, state="CONFIRMED")
-            result["rake_state"] = row["state"]
-        else:
-            sent = client.transfer(
-                house, ledger.format_amount(rake, asset), asset,
-                kind="RAKE")
-            signature = sent.get("signature") \
-                if isinstance(sent, dict) else None
-            if not signature:
-                raise SettlementError(f"rake transfer failed: {sent}")
-            row_id = ledger.append_row(
-                league_id, "RAKE", house, rake, asset,
-                tx_sig=signature, state="SENT", db_path=db_path, now=now)
-            state = "SENT"
-            if confirm(signature):
-                _set_ledger_state(row_id, "CONFIRMED", db_path=db_path)
-                state = "CONFIRMED"
-            result["rake_tx"] = signature
-            result["rake_state"] = state
+        ref = ledger.outflow_ref("RAKE", league_id)
+        with ledger.league_lock(league_id, db_path=db_path):
+            row, created = ledger.prepare_outflow(
+                ref, league_id, "RAKE", house, rake, asset,
+                db_path=db_path, now=now)
+            out = ledger.execute_outflow(
+                row["id"], ref, client, confirm, finder=finder,
+                scan_first=not created, db_path=db_path)
+        result["rake_tx"] = out["tx_sig"]
+        result["rake_state"] = out["state"]
 
     # 4. Prize claims — records only; no money moves (Directive 7).
     for wallet, (place, amount) in prizes.items():
@@ -233,7 +226,7 @@ def settle_league(league_id, sidecar=None, db_path=None, now=None,
 
 
 def settle_ready_leagues(sidecar=None, db_path=None, now=None,
-                         confirmer=None):
+                         confirmer=None, finder=None):
     """The settlement leg of the boundary settler (§8.2): settle
     every league sitting in SETTLING. A league whose final round
     is dispute-paused never reaches SETTLING, so it is not seen
@@ -249,7 +242,7 @@ def settle_ready_leagues(sidecar=None, db_path=None, now=None,
         try:
             out.append(settle_league(
                 league["id"], sidecar=sidecar, db_path=db_path,
-                now=now, confirmer=confirmer))
+                now=now, confirmer=confirmer, finder=finder))
         except (SettlementError, solana_client.SidecarError) as e:
             out.append({"league_id": league["id"], "error": str(e)})
     return out
@@ -257,12 +250,48 @@ def settle_ready_leagues(sidecar=None, db_path=None, now=None,
 
 # --- refunds (§4.4) -----------------------------------------------------------
 
+def _refund_source_rows(league_id, rows, client, confirm, finder,
+                        db_path, now, kinds=("ENTRY", "STRANDED")):
+    """Refund each source row of `kinds` in `rows` (the league's
+    full ledger) that has no counted REFUND yet,
+    record-before-send: the REFUND row is prepared PENDING with
+    ref FB-REF:<source row id> before the sidecar is instructed,
+    and the transfer carries the ref as its memo. Returns (sent,
+    already_refunded_wallets)."""
+    refunded_refs = {r["ref"] for r in rows
+                     if r["kind"] == "REFUND"
+                     and r["state"] in ledger.COUNTED_STATES
+                     and r["ref"]}
+    sent, already = [], []
+    for row in rows:
+        if row["kind"] not in kinds:
+            continue
+        if row["state"] not in ledger.COUNTED_STATES:
+            continue
+        ref = ledger.outflow_ref("REFUND", row["id"])
+        if ref in refunded_refs:
+            already.append(row["wallet"])
+            continue
+        orow, created = ledger.prepare_outflow(
+            ref, league_id, "REFUND", row["wallet"], row["amount"],
+            row["asset"], db_path=db_path, now=now)
+        out = ledger.execute_outflow(
+            orow["id"], ref, client, confirm, finder=finder,
+            scan_first=not created, db_path=db_path)
+        sent.append({"wallet": row["wallet"], "amount": row["amount"],
+                     "asset": row["asset"], "tx_sig": out["tx_sig"],
+                     "state": out["state"]})
+    return sent, already
+
+
 def refund_league(league_id, sidecar=None, db_path=None, now=None,
-                  confirmer=None):
+                  confirmer=None, finder=None):
     """Refund every verified entry of a CANCELLED league, in full,
-    automatically (§4.4). Exactly once per entry: a wallet's
-    REFUND row is written when its refund is sent, and a later
-    pass finds it and sends nothing."""
+    automatically (§4.4) — including STRANDED payments recorded
+    against the league. Exactly once per source row: each refund
+    is keyed by FB-REF:<source row id>, its ledger row is written
+    BEFORE the transfer is sent, and a later pass finds the
+    counted REFUND row and sends nothing."""
     now = int(time.time()) if now is None else int(now)
     league = leagues_mod.get_league(league_id, db_path=db_path)
     if league is None:
@@ -274,43 +303,58 @@ def refund_league(league_id, sidecar=None, db_path=None, now=None,
     confirm = confirmer or _default_confirmer
     client = sidecar if sidecar is not None \
         else solana_client.SidecarClient()
-    rows = ledger.list_rows(league_id, db_path=db_path)
-    refunded = {r["wallet"] for r in rows if r["kind"] == "REFUND"}
-    sent = []
-    for row in rows:
-        if row["kind"] != "ENTRY" or row["wallet"] in refunded:
-            continue
-        if row["state"] not in ledger.COUNTED_STATES:
-            continue
-        result = client.transfer(
-            row["wallet"],
-            ledger.format_amount(row["amount"], row["asset"]),
-            row["asset"], kind="REFUND")
-        signature = result.get("signature") \
-            if isinstance(result, dict) else None
-        if not signature:
-            raise SettlementError(f"refund transfer failed: {result}")
-        row_id = ledger.append_row(
-            league_id, "REFUND", row["wallet"], row["amount"],
-            row["asset"], tx_sig=signature, state="SENT",
-            db_path=db_path, now=now)
-        state = "SENT"
-        if confirm(signature):
-            _set_ledger_state(row_id, "CONFIRMED", db_path=db_path)
-            state = "CONFIRMED"
-        sent.append({"wallet": row["wallet"], "amount": row["amount"],
-                     "asset": row["asset"], "tx_sig": signature,
-                     "state": state})
+    with ledger.league_lock(league_id, db_path=db_path):
+        rows = ledger.list_rows(league_id, db_path=db_path)
+        sent, already = _refund_source_rows(
+            league_id, rows, client, confirm, finder, db_path, now)
     return {"league_id": league_id, "refunds": sent,
-            "already_refunded": sorted(w for w in refunded if w)}
+            "already_refunded": sorted(set(already))}
+
+
+def refund_stranded_payments(sidecar=None, db_path=None, now=None,
+                             confirmer=None, finder=None):
+    """Return verified payments that could not be seated (Lane-1
+    audit finding 6): every STRANDED ledger row without a counted
+    REFUND is paid back to its payer automatically, whatever state
+    its league is in — the money was never the league's to settle,
+    so it does not wait for a cancellation."""
+    now = int(time.time()) if now is None else int(now)
+    confirm = confirmer or _default_confirmer
+    client = sidecar if sidecar is not None \
+        else solana_client.SidecarClient()
+    actions = []
+    for league in leagues_mod.list_leagues(db_path=db_path):
+        league_id = league["id"]
+        rows = ledger.list_rows(league_id, db_path=db_path)
+        if not any(r["kind"] == "STRANDED"
+                   and r["state"] in ledger.COUNTED_STATES
+                   for r in rows):
+            continue
+        try:
+            with ledger.league_lock(league_id, db_path=db_path):
+                rows = ledger.list_rows(league_id, db_path=db_path)
+                sent, _already = _refund_source_rows(
+                    league_id, rows, client, confirm, finder,
+                    db_path, now, kinds=("STRANDED",))
+            if sent:
+                actions.append({"league_id": league_id,
+                                "action": "stranded_refunded",
+                                "refunds": sent})
+        except (SettlementError, solana_client.SidecarError) as e:
+            actions.append({"league_id": league_id,
+                            "action": "refund_error", "error": str(e)})
+    return actions
 
 
 def run_pending_refunds(sidecar=None, db_path=None, now=None,
-                        confirmer=None):
+                        confirmer=None, finder=None):
     """The §8.2 refund runner: first the §3.7 deadline exit — a
     LOBBY league past its draft deadline with fewer than
     MIN_PAID_TO_START players is cancelled by the system — then
-    refunds for every CANCELLED league. Returns the actions."""
+    refunds for every CANCELLED league, then the stranded-payment
+    sweep (verified payments that could not be seated are returned
+    immediately, whatever state their league is in). Returns the
+    actions."""
     now = int(time.time()) if now is None else int(now)
     actions = []
     for league in leagues_mod.list_leagues(db_path=db_path):
@@ -333,7 +377,7 @@ def run_pending_refunds(sidecar=None, db_path=None, now=None,
         try:
             result = refund_league(
                 league["id"], sidecar=sidecar, db_path=db_path,
-                now=now, confirmer=confirmer)
+                now=now, confirmer=confirmer, finder=finder)
             if result["refunds"]:
                 actions.append({"league_id": league["id"],
                                 "action": "refunded",
@@ -341,4 +385,7 @@ def run_pending_refunds(sidecar=None, db_path=None, now=None,
         except (SettlementError, solana_client.SidecarError) as e:
             actions.append({"league_id": league["id"],
                             "action": "refund_error", "error": str(e)})
+    actions.extend(refund_stranded_payments(
+        sidecar=sidecar, db_path=db_path, now=now,
+        confirmer=confirmer, finder=finder))
     return actions

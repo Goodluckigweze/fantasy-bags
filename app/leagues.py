@@ -194,23 +194,33 @@ def _seat_next(conn, league):
 
 def join_free(league_id, wallet, invite_code=None, db_path=None, now=None):
     """Free-league join (§3.2 step 2): a Privy-authenticated action
-    only — the seat is reserved against the player's wallet."""
+    only — the seat is reserved against the player's wallet. The
+    capacity check and the seat insert run inside one BEGIN
+    IMMEDIATE transaction (Lane-1 audit finding 7) so concurrent
+    joins cannot overshoot max_players."""
     now = int(time.time()) if now is None else int(now)
-    league = get_league(league_id, db_path=db_path)
-    _check_joinable(league, invite_code)
-    if league["entry_asset"] != "NONE":
-        raise LeagueError("paid league — join via the payment flow")
     conn = dbmod.connect(db_path)
-    if conn.execute(
-            "SELECT 1 FROM league_players WHERE league_id=? AND wallet=?",
-            (league_id, wallet)).fetchone():
-        raise LeagueError("already joined this league")
-    seat = _seat_next(conn, league)
-    conn.execute(
-        "INSERT INTO league_players(league_id, wallet, seat, paid_tx,"
-        " joined_at) VALUES (?,?,?,?,?)",
-        (league_id, wallet, seat, None, now))
-    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT * FROM leagues WHERE id=?", (league_id,)).fetchone()
+        league = dict(row) if row else None
+        _check_joinable(league, invite_code)
+        if league["entry_asset"] != "NONE":
+            raise LeagueError("paid league — join via the payment flow")
+        if conn.execute(
+                "SELECT 1 FROM league_players WHERE league_id=?"
+                " AND wallet=?", (league_id, wallet)).fetchone():
+            raise LeagueError("already joined this league")
+        seat = _seat_next(conn, league)
+        conn.execute(
+            "INSERT INTO league_players(league_id, wallet, seat, paid_tx,"
+            " joined_at) VALUES (?,?,?,?,?)",
+            (league_id, wallet, seat, None, now))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     _maybe_start_draft(league_id, db_path=db_path, now=now)
     return {"league_id": league_id, "wallet": wallet, "seat": seat}
 
@@ -244,22 +254,31 @@ def record_paid_entry(league_id, wallet, tx_sig, amount_base, db_path=None,
                       now=None):
     """Record a VERIFIED entry (§3.2 step 4): seat + ENTRY ledger
     row, atomically. One entry per user per league — the
-    league_players primary key and this check both enforce it."""
+    league_players primary key and this check both enforce it.
+    The state/duplicate/capacity checks and both inserts run
+    inside one BEGIN IMMEDIATE transaction (Lane-1 audit finding
+    7): the league row is re-read under the write lock, so two
+    concurrent recordings cannot both take the last seat."""
     now = int(time.time()) if now is None else int(now)
-    league = get_league(league_id, db_path=db_path)
-    if league is None:
-        raise LeagueError("league not found")
-    if league["state"] != "LOBBY":
-        raise LeagueError(f"league is {league['state']}, entries closed")
-    if int(amount_base) != league["entry_amount"]:
-        raise LeagueError("verified amount does not match the entry amount")
     conn = dbmod.connect(db_path)
-    if conn.execute(
-            "SELECT 1 FROM league_players WHERE league_id=? AND wallet=?",
-            (league_id, wallet)).fetchone():
-        raise LeagueError("already joined this league")
-    seat = _seat_next(conn, league)
+    conn.execute("BEGIN IMMEDIATE")
     try:
+        row = conn.execute(
+            "SELECT * FROM leagues WHERE id=?", (league_id,)).fetchone()
+        league = dict(row) if row else None
+        if league is None:
+            raise LeagueError("league not found")
+        if league["state"] != "LOBBY":
+            raise LeagueError(
+                f"league is {league['state']}, entries closed")
+        if int(amount_base) != league["entry_amount"]:
+            raise LeagueError(
+                "verified amount does not match the entry amount")
+        if conn.execute(
+                "SELECT 1 FROM league_players WHERE league_id=?"
+                " AND wallet=?", (league_id, wallet)).fetchone():
+            raise LeagueError("already joined this league")
+        seat = _seat_next(conn, league)
         conn.execute(
             "INSERT INTO league_players(league_id, wallet, seat, paid_tx,"
             " joined_at) VALUES (?,?,?,?,?)",
@@ -282,15 +301,66 @@ def verify_and_record_entry(league_id, wallet, db_path=None, rpc_url=None):
     """The payment poller's core (§3.2 step 4, §8.2): find this
     wallet's verified entry payment on chain and record it.
     Returns the entry dict, or None when no verified payment is
-    found yet."""
+    found yet.
+
+    A payment that verifies on chain but cannot be seated — the
+    wallet already has a seat, the league filled, entries closed —
+    is recorded as a STRANDED ledger row (Lane-1 audit finding 6)
+    instead of vanishing: the money is in the pot, and the refund
+    runner returns it to the payer automatically. Re-polling the
+    same payment is idempotent — a row already carrying its
+    signature is reported, never duplicated."""
     league = get_league(league_id, db_path=db_path)
     if league is None:
         raise LeagueError("league not found")
     found = solana_client.find_entry_payment(league, wallet, url=rpc_url)
     if not found:
         return None
-    return record_paid_entry(league_id, wallet, found["signature"],
-                             found["amount_base"], db_path=db_path)
+    try:
+        return record_paid_entry(league_id, wallet, found["signature"],
+                                 found["amount_base"], db_path=db_path)
+    except LeagueError:
+        return _record_stranded(league, wallet, found, db_path=db_path)
+
+
+def _record_stranded(league, wallet, found, db_path=None):
+    """Write (or report) the STRANDED row for a verified payment
+    that could not be seated. Dedupe is by tx signature: the same
+    payment re-polled returns the existing row's outcome."""
+    now = int(time.time())
+    conn = dbmod.connect(db_path)
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute(
+            "SELECT * FROM money_ledger WHERE league_id=? AND tx_sig=?"
+            " AND kind IN ('ENTRY', 'STRANDED')",
+            (league["id"], found["signature"])).fetchone()
+        if row is not None:
+            result = {"league_id": league["id"], "wallet": wallet,
+                      "tx_sig": found["signature"]}
+            if row["kind"] == "ENTRY":
+                seat = conn.execute(
+                    "SELECT seat FROM league_players WHERE league_id=?"
+                    " AND wallet=?",
+                    (league["id"], wallet)).fetchone()
+                result["seat"] = seat["seat"] if seat else None
+            else:
+                result["seat"] = None
+                result["stranded"] = True
+            conn.commit()
+            return result
+        conn.execute(
+            "INSERT INTO money_ledger(league_id, kind, wallet, amount,"
+            " asset, tx_sig, state, created_at) VALUES (?,?,?,?,?,?,?,?)",
+            (league["id"], "STRANDED", wallet, int(found["amount_base"]),
+             league["entry_asset"], found["signature"], "CONFIRMED",
+             now))
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    return {"league_id": league["id"], "wallet": wallet, "seat": None,
+            "tx_sig": found["signature"], "stranded": True}
 
 
 def _set_state(league_id, state, db_path=None):

@@ -319,6 +319,34 @@ def _finish_close(league, round_no, snap, db_path=None, now=None):
     return result
 
 
+def _rechain_open_rows(conn, league_id, round_no, asset_keys):
+    """Keep the §5.3 snapshot chain consistent after a dispute
+    resolution (Lane-1 audit finding 4): the next round's OPEN
+    rows were chained from this round's ORIGINAL close pull, so
+    when the adopted close price differs, the next round would be
+    measured from a base that was never a close. Rewrite those
+    OPEN rows to the adopted close values — same price, same
+    archive-hash lineage; the CLOSE row's source_step already
+    carries the admin-resolution note that Verify's
+    legitimate-divergence clause looks for."""
+    for key in asset_keys:
+        close_row = conn.execute(
+            "SELECT price_usd, source_step, raw_hash, cross_check_usd,"
+            " dead FROM price_snapshots WHERE league_id=? AND"
+            " phase='CLOSE' AND round_no=? AND asset_key=?",
+            (league_id, round_no, key)).fetchone()
+        if close_row is None:
+            continue
+        conn.execute(
+            "UPDATE price_snapshots SET price_usd=?, source_step=?,"
+            " raw_hash=?, cross_check_usd=?, dead=?, disputed=0"
+            " WHERE league_id=? AND phase='OPEN' AND round_no=?"
+            " AND asset_key=?",
+            (close_row["price_usd"], close_row["source_step"],
+             close_row["raw_hash"], close_row["cross_check_usd"],
+             close_row["dead"], league_id, round_no + 1, key))
+
+
 def resolve_dispute(league_id, round_no, client, choice="crosscheck",
                     db_path=None, now=None):
     """Admin resolution of a PAUSED_DISPUTE round (§8.3): either
@@ -357,6 +385,8 @@ def resolve_dispute(league_id, round_no, client, choice="crosscheck",
             raise LifecycleError(
                 "no cross-check figure stored for "
                 + ", ".join(missing) + " — re-pull instead")
+        _rechain_open_rows(conn, league_id, round_no, disputed)
+        conn.commit()
         snap = {"raw_hash": "admin-crosscheck"}
     elif choice == "repull":
         snap = snapshots.take_snapshot(
@@ -366,6 +396,8 @@ def resolve_dispute(league_id, round_no, client, choice="crosscheck",
             raise LifecycleError(
                 "re-pull still disputed on "
                 + ", ".join(snap["disputed"]))
+        _rechain_open_rows(conn, league_id, round_no, disputed)
+        conn.commit()
     else:
         raise LifecycleError(f"unknown resolution choice {choice!r}")
     _set_round_state(league_id, round_no, "OPEN", db_path=db_path,
@@ -453,13 +485,23 @@ def final_standings(league_id, db_path=None):
 def arm_boost(league_id, wallet, round_no, db_path=None, now=None):
     """Arm the one-per-season all-in boost for a round. It must be
     armed BEFORE that round's opening snapshot (§2.2): the server
-    rejects late arms, double arms, and arms by non-players."""
+    rejects late arms, double arms, and arms by non-players.
+
+    Round 1's opening snapshot is taken AT draft lock, so a
+    round-1 boost can only ever be armed while the draft is still
+    running (state DRAFTING, no lock time yet) — arming is open
+    from the moment the draft starts. (Previously arming required
+    state LIVE, which made the round-1 window zero-length: the
+    league turns LIVE exactly at lock, when round 1 has already
+    opened.)"""
     now = int(time.time()) if now is None else int(now)
     league = leagues_mod.get_league(league_id, db_path=db_path)
     if league is None:
         raise LifecycleError("league not found")
-    if league["state"] != "LIVE":
-        raise LifecycleError("boosts arm only while the league is live")
+    if league["state"] not in ("DRAFTING", "LIVE"):
+        raise LifecycleError(
+            "boosts arm while the draft is running or the league"
+            " is live")
     if league.get("kind") == "duel":
         raise LifecycleError("duels have no boost (§2.7)")
     total = rounds_total(league)
@@ -469,11 +511,12 @@ def arm_boost(league_id, wallet, round_no, db_path=None, now=None):
                leagues_mod.list_players(league_id, db_path=db_path)}
     if wallet not in players:
         raise LifecycleError("only a player in this league can arm a boost")
-    open_ts, _close_ts = round_window(league, round_no)
-    if now >= open_ts:
-        raise LifecycleError(
-            f"round {round_no} has already opened — the boost must be"
-            " armed before its opening snapshot (§2.2)")
+    if league.get("lock_time") is not None:
+        open_ts, _close_ts = round_window(league, round_no)
+        if now >= open_ts:
+            raise LifecycleError(
+                f"round {round_no} has already opened — the boost must be"
+                " armed before its opening snapshot (§2.2)")
     conn = dbmod.connect(db_path)
     try:
         conn.execute("BEGIN IMMEDIATE")
