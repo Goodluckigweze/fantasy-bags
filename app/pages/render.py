@@ -393,8 +393,68 @@ def season_html(league, season, players, user=None):
     return "\n".join(parts)
 
 
+def _claims_html(league, claims_list, user=None):
+    """The settled-state prizes block (§9.4, Directive 7): every
+    prize with its live claim state. Only the winner sees a Claim
+    button on their own prize — the button opens the confirmation
+    (amount, asset, destination wallet), then the Privy signature
+    prompt; the actual signing lives in /static/claim.js."""
+    if not claims_list or league["state"] not in ("SETTLING", "SETTLED"):
+        return ""
+    my_wallet = (user or {}).get("wallet")
+    rows = []
+    for c in sorted(claims_list, key=lambda c: (c["place"] or 99, c["id"])):
+        amount = (f'{ledger.format_amount(c["amount"], c["asset"])}'
+                  f' {esc(c["asset"])}')
+        who = (f'<code title="{esc(c["wallet"])}">'
+               f'{esc(_short_wallet(c["wallet"]))}</code>')
+        if c["state"] == "CLAIMABLE":
+            days = max(0, (c["expires_at"] - int(time.time())) // 86400)
+            state = f'CLAIMABLE — {days} days left to claim'
+            if my_wallet == c["wallet"]:
+                state += (
+                    f' <button type="button" class="claim-btn"'
+                    f' data-claim-id="{c["id"]}">Claim {esc(amount)}</button>'
+                    f'<span class="claim-panel" id="claim-panel-{c["id"]}"'
+                    f' hidden></span>')
+        elif c["state"] in ("CLAIM_REQUESTED", "SENT"):
+            state = "Claim in flight — payment on its way"
+        elif c["state"] == "CONFIRMED":
+            tx = solana_client.explorer_tx_url(c["payout_tx_sig"] or "")
+            state = (f'CLAIMED — <a href="{esc(tx)}">payout'
+                     f' transaction</a>')
+        elif c["state"] == "EXPIRED":
+            state = ("UNCLAIMED — the 30-day window closed; the prize"
+                     " stays in the pot wallet and is disclosed on"
+                     " the public ledger")
+        else:
+            state = esc(c["state"])
+        place = {1: "1st", 2: "2nd", 3: "3rd"}.get(c["place"],
+                                                   f'#{c["place"]}')
+        rows.append(
+            f'<tr><td>{place}</td><td>{who}</td><td>{esc(amount)}</td>'
+            f'<td>{state}</td></tr>')
+    return f"""
+  <section class="panel">
+    <h2>Prizes — claimed by the winners</h2>
+    <p class="fineprint">Prizes are never sent automatically. Each
+    winner taps Claim, signs with their own wallet, and the exact
+    amount is paid to that wallet — the network fee is paid by the
+    pot, never deducted from the prize. Unclaimed prizes stay in
+    the pot wallet and are disclosed as UNCLAIMED on the
+    <a href="/league/{esc(league['id'])}/ledger">public ledger</a>.</p>
+    <table class="standings">
+      <thead><tr><th>Place</th><th>Winner</th><th>Prize</th>
+      <th>Claim state</th></tr></thead>
+      <tbody>{''.join(rows)}</tbody>
+    </table>
+    <p id="claim-result" class="status"></p>
+  </section>
+  <script type="module" src="/static/claim.js"></script>"""
+
+
 def league_page(league, players, accounting, user=None, season=None,
-                demo=False):
+                demo=False, claims_list=None):
     paid = league["entry_asset"] != "NONE"
     signed_in = bool(user)
     my_wallet = (user or {}).get("wallet")
@@ -464,6 +524,7 @@ def league_page(league, players, accounting, user=None, season=None,
     </aside>
   </div>
   {season_html(league, season, players, user) if season else ''}
+  {_claims_html(league, claims_list or [], user)}
   <script>window.FB_LEAGUE_ID = {esc(repr(league['id']))};</script>
   {'<script type="module" src="/static/league.js"></script>' if season else ''}
 """
@@ -523,7 +584,107 @@ def draft_room_page(league, user=None, demo=False):
     return shell(f"Draft room — {league['name']}", body, user)
 
 
-def verify_page(league, verification, user=None):
+def _verify_report_html(league, report):
+    """The full re-derivation (§6.2, §9.5): every check green/red,
+    the per-round price chain with its archived responses, the
+    recomputed standings, the prize split and the claim
+    transactions — all derived from stored artifacts alone."""
+    if not report:
+        return ""
+    check_rows = "".join(
+        f'<tr><td>{"✓" if c["ok"] else "✗"}</td>'
+        f'<td>{esc(c["name"].replace("_", " "))}</td>'
+        f'<td>{esc(c["detail"])}</td></tr>'
+        for c in report["checks"])
+    overall = ("✓ every check re-derives green — this result does"
+               " not depend on trusting the server"
+               if report["ok"] else
+               "✗ at least one check FAILED — see the red rows")
+    chain_blocks = []
+    for entry in report["price_chain"]:
+        rows = "".join(
+            f'<tr><td>{esc(a["asset_key"])}</td>'
+            f'<td>{_price(a["price_usd"])}</td>'
+            f'<td>{esc(a["source_step"] or "")}</td>'
+            f'<td>{_price(a["cross_check_usd"])}</td>'
+            f'<td>{"DISPUTED" if a["disputed"] else ""}'
+            f'{"DEAD — last price" if a["dead"] else ""}</td></tr>'
+            for a in entry["assets"])
+        chain_blocks.append(f"""
+    <details class="bag-drill">
+      <summary>Round {entry['round_no']} {esc(entry['phase'])}
+      snapshot — {time.strftime('%Y-%m-%d %H:%M', time.gmtime(entry['ts']))}
+      UTC · archive SHA-256 <code>{esc((entry['raw_hash'] or '')[:16])}…</code>
+      · <a href="/league/{esc(league['id'])}/verify/archive/{esc(entry['archive_file'])}">download the archived response</a></summary>
+      <table class="bag-table">
+        <thead><tr><th>Asset</th><th>Price</th><th>How priced</th>
+        <th>Cross-check</th><th>Flags</th></tr></thead>
+        <tbody>{rows}</tbody>
+      </table>
+    </details>""")
+    standings_rows = "".join(
+        f'<tr><td>{i + 1}</td><td><code>{esc(s["wallet"])}</code></td>'
+        f'<td>{_pct(s["total_pct"])}</td></tr>'
+        for i, s in enumerate(report["standings"]))
+    asset = league["entry_asset"]
+    prize_rows = "".join(
+        f'<tr><td>{p["place"]}</td><td><code>{esc(p["wallet"])}</code></td>'
+        f'<td>{ledger.format_amount(p["amount"], asset)} {esc(asset)}</td></tr>'
+        for p in report["prizes"])
+    claim_lines = []
+    for c in report["claims"]:
+        line = (f'<li>Place {c["place"]}: <code>{esc(c["wallet"])}</code>'
+                f' — {ledger.format_amount(c["amount"], c["asset"])}'
+                f' {esc(c["asset"])} — {esc(c["state"])}')
+        if c.get("payout_tx_sig"):
+            line += (f' — <a href="{esc(solana_client.explorer_tx_url(c["payout_tx_sig"]))}">'
+                     f'payout transaction</a>')
+        claim_lines.append(line + "</li>")
+    trophy = report.get("trophy")
+    trophy_line = ""
+    if trophy:
+        trophy_line = (
+            f'<p>Trophy: minted to <code>{esc(trophy["winner_wallet"])}</code>'
+            f' ({esc(trophy.get("standard") or "")}) — '
+            f'<a href="{esc(solana_client.explorer_tx_url(trophy["mint_tx_sig"] or ""))}">'
+            f'mint transaction</a>, asset <code>{esc(trophy.get("asset_id") or "")}</code>.</p>')
+    acct = report["accounting"]
+    return f"""
+  <h2>Full re-derivation — settle it yourself</h2>
+  <p><strong>{overall}.</strong> Every number below is recomputed
+  from the stored artifacts: the draft document, the archived
+  CoinGecko responses, the frozen snapshots, the scoring formula
+  and the public ledger. The same report is available as JSON at
+  <code>/api/leagues/{esc(league['id'])}/verify-full</code>.</p>
+  <table class="ledger">
+    <thead><tr><th></th><th>Check</th><th>Result</th></tr></thead>
+    <tbody>{check_rows}</tbody>
+  </table>
+  <h3>Price chain (archived responses)</h3>
+  {''.join(chain_blocks)}
+  <h3>Recomputed final standings</h3>
+  <table class="standings">
+    <thead><tr><th>#</th><th>Player</th><th>Season score</th></tr></thead>
+    <tbody>{standings_rows}</tbody>
+  </table>
+  <h3>Prize split, re-derived</h3>
+  <p>Pot {ledger.format_amount(report['pot'], asset)} {esc(asset)} ·
+  rake {ledger.format_amount(report['rake'], asset)} {esc(asset)}
+  (10%, paid leagues only) · ledger balance
+  {ledger.format_amount(acct['balance'], asset)} {esc(asset)}
+  (inflows {ledger.format_amount(acct['inflows'], asset)} − outflows
+  {ledger.format_amount(acct['outflows'], asset)}).</p>
+  <table class="standings">
+    <thead><tr><th>Place</th><th>Winner</th><th>Prize</th></tr></thead>
+    <tbody>{prize_rows}</tbody>
+  </table>
+  <h3>Claims</h3>
+  <ul>{''.join(claim_lines) if claim_lines else '<li>No claims yet.</li>'}</ul>
+  {trophy_line}
+"""
+
+
+def verify_page(league, verification, user=None, report=None):
     """Ledger + Verify (§9.5): the draft-lock document, its hash,
     the memo transaction, and the re-derivation result — the same
     check anyone can run from the stored rows (§6.1)."""
@@ -558,6 +719,7 @@ def verify_page(league, verification, user=None):
   memo text in the transaction above. No trust in this server is
   required.</p>
   <pre class="doc">{doc_json}</pre>
+  {_verify_report_html(league, report)}
   <p><a href="/league/{esc(league['id'])}">Back to the league</a> ·
      <a href="/league/{esc(league['id'])}/ledger">Public ledger</a></p>
 """

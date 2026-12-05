@@ -9,7 +9,15 @@ cookie, /api/me returns the session user. Day 3: leagues + entries
 + ledger — /leagues (list), /leagues/new (create), /league/<id>
 (lobby + Rules), /league/<id>/ledger (public ledger), and the JSON
 API behind them (/api/leagues, .../join, .../verify-entry,
-/api/claims/<id>/request).
+/api/claims/<id>/request). Day 6: the claim request now executes
+(§3.5 step 3 — sidecar payout + on-chain confirmation, resumable
+via /api/claims/<id>/execute; GET /api/claims/<id> serves the
+claim + its canonical signing message), the league page carries
+the prizes/claim block (§9.4 settled state), and Verify is the
+full re-derivation (§9.5): /league/<id>/verify renders every
+check green/red with the archived snapshot responses downloadable
+under /league/<id>/verify/archive/, and
+/api/leagues/<id>/verify-full serves the same report as JSON.
 
 Run:  python3 -m app.server        (PORT env, default 8080)
 """
@@ -23,6 +31,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import auth, cg_client, claims, draft, leagues, ledger, lifecycle
+from . import verify as verify_mod
 from .pages import render
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -223,8 +232,59 @@ class Handler(BaseHTTPRequestHandler):
             except draft.DraftError as e:
                 self._json(400, {"error": str(e)})
                 return
+            report = None
+            try:
+                report = verify_mod.build_verification(league_id)
+            except Exception:
+                report = None  # the draft-lock check still renders
             self._html(200, render.verify_page(
-                league, verification, self._session_user()))
+                league, verification, self._session_user(), report=report))
+        elif re.fullmatch(r"/league/[\w-]+/verify/archive/[\w.\-]+",
+                          self.path):
+            league_id = self.path.split("/")[2]
+            filename = self.path.split("/")[4]
+            if self._league_or_404(league_id) is None:
+                return
+            from . import db as dbmod
+            archive = (dbmod.db_path().parent / "snapshots" / league_id
+                       / filename)
+            if archive.is_file() and ".." not in filename:
+                body = archive.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            else:
+                self.send_error(404)
+        elif re.fullmatch(r"/api/leagues/[\w-]+/verify-full", self.path):
+            league_id = self.path.split("/")[3]
+            if self._league_or_404(league_id) is None:
+                return
+            try:
+                self._json(200, verify_mod.build_verification(league_id))
+            except Exception as e:
+                self._json(400, {"error": str(e)})
+                return
+        elif re.fullmatch(r"/api/claims/\d+", self.path):
+            user = self._session_user()
+            if not user or not user.get("wallet"):
+                self._json(401, {"error": "sign in first"})
+                return
+            claim = claims.get_claim(int(self.path.split("/")[3]))
+            if claim is None:
+                self._json(404, {"error": "claim not found"})
+                return
+            if claim["wallet"] != user["wallet"]:
+                self._json(403, {"error": "this prize belongs to a"
+                                          " different wallet"})
+                return
+            self._json(200, {
+                "claim": claim,
+                "amount_human": ledger.format_amount(
+                    claim["amount"], claim["asset"]),
+                "message": claims.canonical_claim_message(claim),
+            })
         elif re.fullmatch(r"/api/leagues/[\w-]+/draft", urlparse(self.path).path):
             league_id = self.path.split("/")[3]
             if self._league_or_404(league_id) is None:
@@ -285,7 +345,8 @@ class Handler(BaseHTTPRequestHandler):
                     season = None
             self._html(200, render.league_page(
                 league, players, accounting, self._session_user(),
-                season=season, demo=draft.demo_mode()))
+                season=season, demo=draft.demo_mode(),
+                claims_list=claims.list_claims(league_id=league_id)))
         elif re.fullmatch(r"/api/leagues/[\w-]+/ledger", self.path):
             league_id = self.path.split("/")[3]
             if self._league_or_404(league_id) is None:
@@ -498,11 +559,48 @@ class Handler(BaseHTTPRequestHandler):
             except claims.ClaimError as e:
                 self._json(400, {"error": str(e)})
                 return
-            # Skeleton (Day 3): the state transition is the security
-            # boundary. The claim executor that instructs the sidecar
-            # transfer + confirms on chain lands with settlement
-            # (Day 6, §3.5 step 3).
-            self._json(200, {"claim": claim, "transitioned": transitioned})
+            # Day 6 (§3.5 step 3): the transition is the security
+            # boundary; the executor now runs in the same request —
+            # sidecar transfer of the exact prize, then on-chain
+            # confirmation. An execution failure (sidecar down,
+            # RPC slow) never undoes the verified request: the
+            # claim stays CLAIM_REQUESTED / SENT and is resumable
+            # via /api/claims/<id>/execute — never re-requestable
+            # into a second transfer.
+            execution = None
+            if claim["state"] in ("CLAIM_REQUESTED", "SENT"):
+                try:
+                    claim = claims.execute_claim(claim_id)
+                    execution = {"ok": claim["state"] == "CONFIRMED",
+                                 "state": claim["state"]}
+                except Exception as e:
+                    execution = {"ok": False, "error": str(e)}
+            self._json(200, {"claim": claim, "transitioned": transitioned,
+                             "execution": execution})
+        elif re.fullmatch(r"/api/claims/\d+/execute", self.path):
+            user = self._session_user()
+            if not user or not user.get("wallet"):
+                self._json(401, {"error": "sign in first"})
+                return
+            claim_id = int(self.path.split("/")[3])
+            claim = claims.get_claim(claim_id)
+            if claim is None:
+                self._json(404, {"error": "claim not found"})
+                return
+            if claim["wallet"] != user["wallet"]:
+                self._json(403, {"error": "this prize belongs to a"
+                                          " different wallet"})
+                return
+            try:
+                claim = claims.execute_claim(claim_id)
+            except claims.ClaimError as e:
+                self._json(400, {"error": str(e)})
+                return
+            except Exception as e:
+                self._json(502, {"error": f"execution failed: {e}",
+                                 "claim": claim})
+                return
+            self._json(200, {"claim": claim})
         else:
             self.send_error(404)
 
