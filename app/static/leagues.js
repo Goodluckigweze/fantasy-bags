@@ -53,9 +53,9 @@ if (createForm) {
       setText(
         "create-result",
         `League created: /league/${lg.id}` +
-          (lg.invite_code ? ` — invite code: ${lg.invite_code}` : "") +
+          (lg.invite_code ? ` · invite code: ${lg.invite_code}` : "") +
           (lg.entry_rate_usd
-            ? ` — SOL price at creation: $${lg.entry_rate_usd}`
+            ? ` · SOL price at creation: $${lg.entry_rate_usd}`
             : "")
       );
       window.location = `/league/${lg.id}`;
@@ -111,7 +111,7 @@ if (verifyBtn) {
       );
       setText(
         "join-result",
-        `Entry verified — you are seat ${data.entry.seat}. Reloading…`
+        `Entry verified. You are seat ${data.entry.seat}. Reloading…`
       );
       window.location.reload();
     } catch (err) {

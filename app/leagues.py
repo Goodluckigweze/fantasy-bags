@@ -192,7 +192,7 @@ def _check_joinable(league, invite_code):
     if league["state"] != "LOBBY":
         raise LeagueError(f"league is {league['state']}, not open for joins")
     if league["invite_code"] and invite_code != league["invite_code"]:
-        raise LeagueError("this league is private — invite code required")
+        raise LeagueError("this league is private, invite code required")
 
 
 def _seat_next(conn, league):
@@ -220,7 +220,7 @@ def join_free(league_id, wallet, invite_code=None, db_path=None, now=None):
         league = dict(row) if row else None
         _check_joinable(league, invite_code)
         if league["entry_asset"] != "NONE":
-            raise LeagueError("paid league — join via the payment flow")
+            raise LeagueError("paid league, join via the payment flow")
         if conn.execute(
                 "SELECT 1 FROM league_players WHERE league_id=?"
                 " AND wallet=?", (league_id, wallet)).fetchone():
@@ -249,7 +249,7 @@ def payment_instructions(league_id, wallet, invite_code=None, db_path=None):
     league = get_league(league_id, db_path=db_path)
     _check_joinable(league, invite_code)
     if league["entry_asset"] == "NONE":
-        raise LeagueError("free league — no payment needed")
+        raise LeagueError("free league, no payment needed")
     conn = dbmod.connect(db_path)
     if conn.execute(
             "SELECT 1 FROM league_players WHERE league_id=? AND wallet=?",

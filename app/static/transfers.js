@@ -26,7 +26,7 @@ if (form) {
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || "swap failed");
-      out.textContent = "Swap recorded — reloading…";
+      out.textContent = "Swap recorded. Reloading…";
       window.location.reload();
     } catch (err) {
       out.textContent = err.message;

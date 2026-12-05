@@ -18,7 +18,7 @@ function esc(s) {
 }
 
 function shortWallet(w) {
-  return w ? `${w.slice(0, 4)}…${w.slice(-4)}` : "—";
+  return w ? `${w.slice(0, 4)}…${w.slice(-4)}` : "";
 }
 
 async function fetchState() {
@@ -56,7 +56,7 @@ function renderPool() {
       <span class="pool-name">${a.image ? `<img src="${esc(a.image)}" alt="" width="18" height="18">` : ""}
       <strong>${esc(a.symbol || "?")}</strong> ${esc(a.name || "")}
       ${a.thin_pool ? '<span class="thin">thin pool</span>' : ""}</span>
-      <span class="pool-price">${a.price != null ? "$" + Number(a.price).toLocaleString(undefined, { maximumFractionDigits: 6 }) : "—"}
+      <span class="pool-price">${a.price != null ? "$" + Number(a.price).toLocaleString(undefined, { maximumFractionDigits: 6 }) : "n/a"}
       ${a.change_24h_pct != null ? `(${Number(a.change_24h_pct).toFixed(2)}%)` : ""}</span>
       ${canPick ? `<button type="button" class="pick-btn" data-asset="${esc(a.id)}">Pick</button>` : ""}
     </li>`).join("");
@@ -76,16 +76,16 @@ function render() {
     return;
   }
   if (d.state === "RUNNING" && state.turn) {
-    onClock.innerHTML = `Pick ${state.turn.pick_number} — seat ${state.turn.seat}: <code>${esc(shortWallet(state.turn.wallet))}</code>${myTurn() ? " — <strong>your turn</strong>" : ""}`;
-    clock.textContent = state.seconds_left != null ? `${state.seconds_left}s` : "—";
+    onClock.innerHTML = `Pick ${state.turn.pick_number}, seat ${state.turn.seat}: <code>${esc(shortWallet(state.turn.wallet))}</code>${myTurn() ? ", <strong>your turn</strong>" : ""}`;
+    clock.textContent = state.seconds_left != null ? `${state.seconds_left}s` : "";
     status.textContent = "";
   } else if (d.state === "CAPTAIN") {
-    onClock.textContent = "Draft complete — captain window";
-    clock.textContent = state.captain_seconds_left != null ? `${state.captain_seconds_left}s to name captains` : "—";
+    onClock.textContent = "Draft complete, captain window";
+    clock.textContent = state.captain_seconds_left != null ? `${state.captain_seconds_left}s to name captains` : "";
     status.textContent = "Tap one of your picks in your bag to name your captain. No captain chosen = your first pick is captain.";
   } else if (state.league_state === "LIVE" || d.state === "LOCKED") {
     onClock.textContent = "Draft locked";
-    clock.textContent = "🔒";
+    clock.textContent = "Locked";
     status.innerHTML = state.lock
       ? `Hash <code>${esc(state.lock.doc_hash.slice(0, 16))}…</code> committed in <a href="${esc(state.lock.explorer_url)}">this Solana transaction</a>.`
       : "";
@@ -104,7 +104,7 @@ function render() {
         (p) => Math.floor((p.pick_order - 1) / seats) === r);
       if (!roundPicks.length) continue;
       html += `<h3>Round ${r + 1}</h3><ol class="board-round">` +
-        roundPicks.map((p) => `<li>#${p.pick_order} seat ${esc(seatOf(p.wallet))} — <strong>${esc(p.asset_key)}</strong>${p.auto_picked ? " (auto-pick)" : ""}${p.is_captain ? " ★ captain" : ""}</li>`).join("") +
+        roundPicks.map((p) => `<li>#${p.pick_order} seat ${esc(seatOf(p.wallet))} · <strong>${esc(p.asset_key)}</strong>${p.auto_picked ? " (auto-pick)" : ""}${p.is_captain ? ' <span class="cap-chip">CAPTAIN</span>' : ""}</li>`).join("") +
         "</ol>";
     }
     board.innerHTML = html;
@@ -117,7 +117,7 @@ function render() {
   } else {
     const inCaptain = d.state === "CAPTAIN";
     bag.innerHTML = mine.map((p) => `
-      <li>${esc(p.asset_key)} — $${p.paper_usd.toLocaleString()} paper${p.is_captain ? " ★ captain" : ""}
+      <li>${esc(p.asset_key)} · $${p.paper_usd.toLocaleString()} paper${p.is_captain ? ' <span class="cap-chip">CAPTAIN</span>' : ""}
       ${inCaptain && !p.is_captain ? `<button type="button" class="captain-btn" data-asset="${esc(p.asset_key)}">Make captain</button>` : ""}</li>`).join("");
     bag.querySelectorAll(".captain-btn").forEach((btn) => {
       btn.addEventListener("click", () => captain(btn.dataset.asset));

@@ -5,15 +5,15 @@
 const leagueId = window.FB_LEAGUE_ID;
 
 function pct(v) {
-  if (v === null || v === undefined) return "—";
+  if (v === null || v === undefined) return "n/a";
   return (v >= 0 ? "+" : "") + v.toFixed(2) + "%";
 }
 function usd(v) {
-  if (v === null || v === undefined) return "—";
+  if (v === null || v === undefined) return "n/a";
   return "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 function price(v) {
-  if (v === null || v === undefined) return "—";
+  if (v === null || v === undefined) return "n/a";
   return "$" + v.toLocaleString("en-US", { minimumFractionDigits: v < 10 ? 4 : 2, maximumFractionDigits: v < 10 ? 4 : 2 });
 }
 function shortWallet(w) {
@@ -26,7 +26,7 @@ function esc(s) {
 function pickRows(picks, field) {
   return (picks || []).map(p => {
     const cap = p.is_captain ? ' <span class="cap-chip">CAPTAIN ×2</span>' : "";
-    const dead = p.dead ? ' <span class="dead-chip">DEAD — settled at last price</span>' : "";
+    const dead = p.dead ? ' <span class="dead-chip">DEAD, settled at last price</span>' : "";
     const stale = p.stale ? ' <span class="stale-chip">last known price</span>' : "";
     const ret = p.return === null || p.return === undefined ? null : p.return * 100;
     return `<tr><td>${esc(p.symbol || p.asset_key)}${cap}${dead}${stale}</td>` +
@@ -53,11 +53,11 @@ function standingsBlock(standings, field, heading, division) {
       `<p class="meta">Bag ${usd(s.bag_value_usd)} · Round ${pct(s.round_score_pct)} · Season ${pct(s.cumulative_pct)}</p></article>`;
   }).join("");
   const drills = standings.map(s =>
-    `<details class="bag-drill"><summary>Bag — <code>${esc(shortWallet(s.wallet))}</code> (seat ${esc(s.seat ?? "")})</summary>` +
+    `<details class="bag-drill"><summary>Bag: <code>${esc(shortWallet(s.wallet))}</code> (seat ${esc(s.seat ?? "")})</summary>` +
     `<table class="bag-table"><thead><tr><th>Pick</th><th>Open</th><th>Now / close</th><th>Return</th><th>Weight</th></tr></thead>` +
     `<tbody>${pickRows(s.picks, field)}</tbody></table></details>`).join("");
   return `<h2>${esc(heading)}</h2>` +
-    `<p class="fineprint">Provisional — this round is still running; scores freeze at the round close.</p>` +
+    `<p class="fineprint">Provisional. This round is still running; scores freeze at the round close.</p>` +
     `<table class="standings"><thead><tr><th>#</th><th>Player</th><th>Bag value</th><th>Round</th><th>Season</th></tr></thead><tbody>${rows}</tbody></table>` +
     `<div class="standing-cards">${cards}</div>${drills}`;
 }
@@ -71,7 +71,7 @@ async function refreshLive() {
     const data = await resp.json();
     if (data.live && data.live.standings && data.live.standings.length) {
       box.innerHTML = standingsBlock(data.live.standings, "current",
-        `Round ${data.live.round_no} — live table`, data.division);
+        `Round ${data.live.round_no}: live table`, data.division);
     } else if (data.state !== "LIVE") {
       window.location.reload();  // season moved on (settled etc.)
     }
@@ -106,7 +106,7 @@ document.querySelectorAll(".boost-btn").forEach(btn => {
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || "could not arm the boost");
-      out.textContent = `Boost armed for round ${data.boost.round_no} — that round's score will double.`;
+      out.textContent = `Boost armed for round ${data.boost.round_no}. That round's score will double.`;
       btn.disabled = true;
     } catch (e) {
       out.textContent = e.message;

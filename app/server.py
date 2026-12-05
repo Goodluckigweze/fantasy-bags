@@ -144,7 +144,7 @@ HOME_HTML = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Fantasy Bags — draft the market, settle it on-chain</title>
+<title>Fantasy Bags: draft the market, settle it on-chain</title>
 <link rel="stylesheet" href="/static/style.css">
 __FB_THEME_BOOTSTRAP__
 </head>
@@ -171,7 +171,7 @@ __FB_THEME_BOOTSTRAP__
     </p>
     <div class="hero-sample">
       <article class="card">
-        <h3>Sample bag <span class="meta">— one player's ten
+        <h3>Sample bag, <span class="meta">one player's ten
         picks, scored live</span></h3>
         <ul class="sample-list">
           <li><span>Bitcoin <span class="cap-chip">CAPTAIN ×2</span></span>
@@ -218,14 +218,14 @@ __FB_THEME_BOOTSTRAP__
       </form>
       <p class="or">or</p>
       <button id="google-btn" type="button">Continue with Google</button>
-      <p class="fineprint">Sign-in is handled by Privy — an embedded
+      <p class="fineprint">Sign-in is handled by Privy. An embedded
       Solana wallet is created for you automatically. No seed phrase,
       no browser extension.</p>
     </div>
     <div id="auth-signed-in" hidden>
       <p>Signed in as <strong id="me-name"></strong></p>
       <p class="fineprint">Wallet: <code id="me-wallet"></code></p>
-      <p><a id="me-profile" href="#" hidden>Your profile — record,
+      <p><a id="me-profile" href="#" hidden>Your profile: record,
       trophies, division history, prizes waiting</a></p>
       <button id="signout-btn" type="button">Sign out</button>
     </div>
@@ -247,6 +247,7 @@ CONTENT_TYPES = {
     ".css": "text/css",
     ".js": "text/javascript",
     ".html": "text/html; charset=utf-8",
+    ".woff2": "font/woff2",
 }
 
 
@@ -654,7 +655,7 @@ class Handler(BaseHTTPRequestHandler):
             # ECDSA this route performs is the expensive part.
             if not AUTH_ATTEMPT_LIMITER.allow(self.client_address[0]):
                 self._json(429, {
-                    "error": "too many sign-in attempts — wait a"
+                    "error": "too many sign-in attempts, wait a"
                              " minute and try again"})
                 return
             data = self._read_json_body()
@@ -764,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
                 # RPC stack for whoever provoked the failure.
                 traceback.print_exc()
                 self._json(502, {
-                    "error": "could not price SOL entry —"
+                    "error": "could not price SOL entry,"
                              " please try again"})
                 return
             self._json(201, {"league": league})
@@ -826,8 +827,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if entry is None:
                 self._json(404, {
-                    "error": "no verified payment found on chain yet — "
-                             "check the amount, memo and reference, then "
+                    "error": "no verified payment found on chain yet. "
+                             "Check the amount, memo and reference, then "
                              "try again"})
                 return
             self._json(200, {"entry": entry})
@@ -889,7 +890,7 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 traceback.print_exc()
                 self._json(502, {
-                    "error": "could not price SOL stake —"
+                    "error": "could not price SOL stake,"
                              " please try again"})
                 return
             self._json(201, {"duel": duel})

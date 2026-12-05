@@ -347,7 +347,7 @@ def _insert_pick(conn, league, draft, wallet, asset_key, auto, now):
     if asset is None:
         raise DraftError(f"unknown asset {asset_key}")
     if not asset["priceable"]:
-        raise DraftError(f"{asset_key} is not priceable — not draftable (§5.4)")
+        raise DraftError(f"{asset_key} is not priceable, not draftable (§5.4)")
     try:
         conn.execute(
             "INSERT INTO picks(league_id, wallet, asset_key, pick_order,"
@@ -493,7 +493,7 @@ def set_captain(league_id, wallet, asset_key, db_path=None, now=None,
     if league is None:
         raise DraftError("league not found")
     if league["state"] != "DRAFTING":
-        raise DraftError("the draft has locked — captains are final (§6.1)")
+        raise DraftError("the draft has locked, captains are final (§6.1)")
     draft = get_draft(league_id, db_path=db_path)
     if draft is None or draft["state"] != "CAPTAIN":
         raise DraftError("the captain window is not open")

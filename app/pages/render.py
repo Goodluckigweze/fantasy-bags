@@ -18,23 +18,49 @@ from .. import ledger, scoring, solana_client
 
 BADGE = '<span class="badge">Data by Coingecko API</span>'
 
-# Day-9 design pass: the brand mark (a money bag with a rising
-# market line, plain inline SVG — no external assets), the
-# pre-paint theme bootstrap, and the topbar theme toggle. The
-# bootstrap runs in <head> so a saved light choice never flashes
-# dark; /static/theme.js wires the button. Dark is the default
-# when nothing is saved.
+# Day-9 design pass: the brand mark, the pre-paint theme
+# bootstrap, and the topbar theme toggle. The bootstrap runs in
+# <head> so a saved light choice never flashes dark;
+# /static/theme.js wires the button. Dark is the default when
+# nothing is saved.
+#
+# Day-10 design pass: the mark is redrawn as a geometric tied
+# bag built from a few straight strokes (a cinched knot, a
+# trapezoid body, one rising chevron inside), and every icon on
+# the site is a stroke-style inline SVG in one family (1.5px
+# stroke on a 24 grid). No emoji or unicode symbol glyphs are
+# used anywhere in the UI.
+_SVG24 = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+          'stroke-width="1.5" stroke-linecap="round" '
+          'stroke-linejoin="round" aria-hidden="true" focusable="false">')
+ICON_SUN = (
+    _SVG24 +
+    '<circle cx="12" cy="12" r="4"/>'
+    '<path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41'
+    'M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>'
+    '</svg>')
+ICON_MOON = (
+    _SVG24 +
+    '<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'
+    '</svg>')
+CHECK_ICON = (
+    '<svg class="check-icon ok" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+    'stroke-linejoin="round" aria-hidden="true" focusable="false">'
+    '<polyline points="4 12.5 9.5 18 20 6.5"/></svg>')
+CROSS_ICON = (
+    '<svg class="check-icon bad" viewBox="0 0 24 24" fill="none" '
+    'stroke="currentColor" stroke-width="2" stroke-linecap="round" '
+    'stroke-linejoin="round" aria-hidden="true" focusable="false">'
+    '<path d="M6 6l12 12M18 6L6 18"/></svg>')
 BRAND_MARK = (
-    '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" '
-    'focusable="false">'
-    '<path d="M12.4 2.6h7.2c.9 0 1.5 1 1.1 1.8l-1 2h-7.4l-1-2c-.4-.8.2-1.8 1.1-1.8Z" '
-    'fill="currentColor"/>'
-    '<path d="M8.2 8.4h15.6c.8 0 1.5.6 1.6 1.4l1.3 12.4a6.6 6.6 0 0 1-6.6 7.3H11.9'
-    'a6.6 6.6 0 0 1-6.6-7.3L6.6 9.8c.1-.8.8-1.4 1.6-1.4Z" fill="currentColor"/>'
-    '<polyline points="10.6,22.6 14.1,18.7 17.1,20.9 21.9,15.5" fill="none" '
-    'stroke="var(--bg)" stroke-width="2.2" stroke-linecap="round" '
-    'stroke-linejoin="round"/>'
-    '<circle cx="21.9" cy="15.5" r="1.7" fill="var(--bg)"/>'
+    '<svg class="brand-mark" viewBox="0 0 32 32" fill="none" '
+    'stroke="currentColor" stroke-width="2.3" stroke-linecap="round" '
+    'stroke-linejoin="round" aria-hidden="true" focusable="false">'
+    '<path d="M13.5 4.5h5"/>'
+    '<path d="M12 10.5 13.5 4.5M20 10.5 18.5 4.5"/>'
+    '<path d="M9.5 10.5h13l2.3 14.2a3 3 0 0 1-3 3.3H10.2a3 3 0 0 1-3-3.3Z"/>'
+    '<polyline points="11.8,21.8 16,16.8 20.2,21.8"/>'
     '</svg>')
 
 THEME_BOOTSTRAP = (
@@ -46,7 +72,8 @@ THEME_BOOTSTRAP = (
 THEME_TOGGLE = (
     '<button type="button" id="theme-toggle" class="theme-toggle" '
     'aria-label="Switch to light theme">'
-    '<span class="theme-icon" aria-hidden="true">☀</span>'
+    f'<span class="theme-icon icon-sun" aria-hidden="true">{ICON_SUN}</span>'
+    f'<span class="theme-icon icon-moon" aria-hidden="true">{ICON_MOON}</span>'
     '<span class="theme-label">Light</span></button>')
 
 
@@ -59,8 +86,8 @@ def esc(value):
 STATE_LABELS = {
     "LOBBY": "Open for entries",
     "DRAFTING": "Drafting now",
-    "LIVE": "Live — season running",
-    "SETTLING": "Final whistle — settling",
+    "LIVE": "Live, season running",
+    "SETTLING": "Final whistle, settling",
     "SETTLED": "Settled",
     "CANCELLED": "Cancelled",
 }
@@ -97,7 +124,7 @@ def shell(title, body, user=None):
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{esc(title)} — Fantasy Bags</title>
+<title>{esc(title)} | Fantasy Bags</title>
 <link rel="stylesheet" href="/static/style.css">
 {THEME_BOOTSTRAP}
 </head>
@@ -138,7 +165,7 @@ def _entry_text(league):
 
 def _pot_text(league, accounting):
     if league["entry_asset"] == "NONE":
-        return "—"
+        return "No pot"
     return (f'{ledger.format_amount(accounting["balance"], league["entry_asset"])}'
             f' {league["entry_asset"]}')
 
@@ -162,13 +189,13 @@ def leagues_page(leagues, players_by_league, accounting_by_league, user=None,
     if events:
         items = "".join(
             f'<li><a href="/league/{esc(e["league_id"])}">'
-            f'{esc(e["league_name"])}</a> — {esc(e["body"])} '
+            f'{esc(e["league_name"])}</a> · {esc(e["body"])} '
             f'<span class="meta">'
             f'{time.strftime("%b %d, %H:%M", time.gmtime(e["created_at"]))}'
             f' UTC</span></li>'
             for e in events)
     else:
-        items = ("<li>No activity yet — the first league's story "
+        items = ("<li>No activity yet. The first league's story "
                  "will appear here.</li>")
     activity = f"""
   <section class="panel">
@@ -182,7 +209,7 @@ def leagues_page(leagues, players_by_league, accounting_by_league, user=None,
   <p><a class="button primary" href="/leagues/new">Create a league</a>
      <a class="button" href="/duels">Head-to-head duels</a></p>
   <section class="grid">
-    {''.join(cards) if cards else '<p>No leagues yet — create the first one.</p>'}
+    {''.join(cards) if cards else '<p>No leagues yet. Create the first one.</p>'}
   </section>
   {activity}
 """
@@ -229,7 +256,7 @@ def create_league_page(user=None):
     <p id="create-result" class="status"></p>
   </form>
   <p class="fineprint">The rake is fixed at 10% of the pot and the
-  prize split is 60 / 30 / 10 — published on every league page
+  prize split is 60 / 30 / 10, published on every league page
   before anyone pays. Prizes are claimed by the winners, never
   sent automatically.</p>
 """
@@ -248,8 +275,8 @@ def duel_rules_html(league):
       <li>Two players, 5 picks each, one round of {days} days.
       The challenger drafts first; picks then alternate. An asset
       drafted by one player leaves the board for the other
-      (exclusive ownership). No captain, no boost, no transfers —
-      the pure form.</li>
+      (exclusive ownership). No captain, no boost, no transfers.
+      The pure form.</li>
       <li>Stake: {esc(stake)}, paid into the pot wallet by both
       players. The duel starts when the second player stakes the
       same amount. A duel nobody accepts within 48 hours expires
@@ -264,7 +291,7 @@ def duel_rules_html(league):
       the pot, never deducted).</li>
       <li><strong>Draw rule:</strong> if the two bags finish
       within 0.01 percentage points of each other, the duel is a
-      draw — both stakes are returned in full, automatically,
+      draw. Both stakes are returned in full, automatically,
       with no rake taken.</li>
       <li>Dead picks: an asset that cannot be priced at the
       close settles at its last available price.</li>
@@ -288,7 +315,7 @@ def duels_page(duel_list, players_by_id, accounting_by_id, user=None):
                        f'{esc(_short_wallet(meta.get("winner_wallet")))}'
                        f'</code> by {meta.get("margin_pp"):.2f}pp')
         elif meta.get("outcome") == "DRAW":
-            outcome = " · Draw — both stakes refunded in full"
+            outcome = " · Draw, both stakes refunded in full"
         card = f"""
     <article class="card">
       <h3><a href="/league/{esc(duel['id'])}">{esc(duel['name'])}</a></h3>
@@ -308,11 +335,11 @@ def duels_page(duel_list, players_by_id, accounting_by_id, user=None):
   <h1>Duels</h1>
   <p class="tagline">Head-to-head: 5 picks each, winner takes the
   pot minus the 10% rake. Finish within 0.01 points of each other
-  and both stakes come back in full — no rake on a draw.</p>
+  and both stakes come back in full, with no rake on a draw.</p>
   <p><a class="button" href="/duels/new">Create a duel</a></p>
   <h2>Open challenges</h2>
   <section class="grid">
-    {''.join(open_cards) if open_cards else '<p>No open challenges — create one.</p>'}
+    {''.join(open_cards) if open_cards else '<p>No open challenges. Create one.</p>'}
   </section>
   <h2>In flight</h2>
   <section class="grid">
@@ -385,7 +412,7 @@ def group_page(table, moves, assignments, user=None):
                     "seat": standings["seats"].get(wallet)})
             rank += len(group)
         blocks.append(
-            f'<section><h2>{esc(div["division"] or "Division")} — '
+            f'<section><h2>{esc(div["division"] or "Division")}: '
             f'{esc(div["league_name"])} ({esc(_state_label(div["state"]))})</h2>'
             + _standings_block(rows, "close", "Standings",
                                division=div["division"])
@@ -393,17 +420,17 @@ def group_page(table, moves, assignments, user=None):
     move_rows = "".join(
         f'<tr><td>{esc(m["direction"])}</td>'
         f'<td><code>{esc(_short_wallet(m["wallet"]))}</code></td>'
-        f'<td>{esc(m["from_division"] or "")} → '
+        f'<td>{esc(m["from_division"] or "")} to '
         f'{esc(m["to_division"] or "")}</td>'
         f'<td>{esc(m["basis"] or "")}</td></tr>'
         for m in moves)
     moves_block = f"""
   <section class="panel">
-    <h2>Promotion &amp; relegation — next season</h2>
+    <h2>Promotion &amp; relegation: next season</h2>
     <p class="fineprint">Top 2 of each lower division go up,
     bottom 2 of the division above come down, from the final
-    standings. A tie at the cut moves the whole tied group —
-    level players are never split by a coin flip.</p>
+    standings. A tie at the cut moves the whole tied group.
+    Level players are never split by a coin flip.</p>
     <table class="standings moves-table">
       <thead><tr><th>Move</th><th>Player</th><th>Division</th>
       <th>Basis</th></tr></thead>
@@ -427,7 +454,7 @@ def rules_html(league):
             league["entry_amount"] * max(league["max_players"], 4))
         money_lines = f"""
       <li>Entry: {esc(_entry_text(league))}, paid into the league pot.
-      Everyone pays, including the creator — no free seats.</li>
+      Everyone pays, including the creator. No free seats.</li>
       <li>The house rake is exactly 10% of the pot, taken only at
       settlement. No other fee exists anywhere.</li>
       <li>The prize pool splits 60 / 30 / 10 to 1st / 2nd / 3rd.
@@ -445,7 +472,7 @@ def rules_html(league):
       Each pick counts equally; your captain pick counts double.
       One all-in boost per season.</li>
       <li>Season: 4 rounds of 7 days. A transfer window opens at
-      the round 2/3 boundary — up to 2 swaps.</li>
+      the round 2/3 boundary, up to 2 swaps.</li>
       <li>Draft mode: {esc(league['draft_mode'])}
       {'(60-second pick clock; a timeout or a disconnect means an auto-pick, and you can rejoin at any time)' if league['draft_mode'] == 'live' else '(async picks)'}.</li>
       <li>After the draft, the picks are locked: the draft is
@@ -460,7 +487,7 @@ def rules_html(league):
       have 30 days from settlement to claim. A prize not claimed
       in 30 days stays in the pot wallet and is shown as
       unclaimed on the league's public ledger. Claiming costs
-      nothing — the network fee is paid by the pot, never
+      nothing. The network fee is paid by the pot, never
       deducted from your prize.</li>
       <li>Refunds are automatic and in full, with no rake: a
       league that fails to reach 4 paid players by its draft
@@ -473,19 +500,19 @@ def rules_html(league):
 
 def _pct(value):
     if value is None:
-        return "—"
+        return "n/a"
     return f"{value:+.2f}%"
 
 
 def _usd(value):
     if value is None:
-        return "—"
+        return "n/a"
     return f"${value:,.2f}"
 
 
 def _price(value):
     if value is None:
-        return "—"
+        return "n/a"
     return f"${value:,.4f}" if value < 10 else f"${value:,.2f}"
 
 
@@ -501,7 +528,7 @@ def _pick_rows(picks, price_field):
     rows = []
     for p in picks:
         cap = ' <span class="cap-chip">CAPTAIN ×2</span>' if p.get("is_captain") else ""
-        dead = (' <span class="dead-chip">DEAD — settled at last price</span>'
+        dead = (' <span class="dead-chip">DEAD, settled at last price</span>'
                 if p.get("dead") else "")
         stale = ' <span class="stale-chip">last known price</span>' if p.get("stale") else ""
         label = esc(p.get("symbol") or p["asset_key"])
@@ -545,7 +572,7 @@ def _standings_block(standings, price_field, heading, provisional=False,
     for s in standings:
         drills.append(f"""
     <details class="bag-drill">
-      <summary>Bag — <code>{esc(_short_wallet(s['wallet']))}</code>
+      <summary>Bag: <code>{esc(_short_wallet(s['wallet']))}</code>
       (seat {esc(s.get('seat') or '')})</summary>
       <table class="bag-table">
         <thead><tr><th>Pick</th><th>Open</th><th>Now / close</th>
@@ -553,7 +580,7 @@ def _standings_block(standings, price_field, heading, provisional=False,
         <tbody>{_pick_rows(s.get('picks', []), price_field)}</tbody>
       </table>
     </details>""")
-    note = ('<p class="fineprint">Provisional — this round is still '
+    note = ('<p class="fineprint">Provisional. This round is still '
             'running; scores freeze at the round close.</p>'
             if provisional else "")
     return f"""
@@ -579,9 +606,9 @@ def _transfer_panel(league, transfer, swap_assets, players, user):
     is_player = any(p["wallet"] == my_wallet for p in players)
     history = "".join(
         f'<li><code>{esc(_short_wallet(s["wallet"]))}</code>: '
-        f'{esc(s.get("out_symbol") or s["out_asset_key"])} → '
+        f'{esc(s.get("out_symbol") or s["out_asset_key"])} for '
         f'{esc(s.get("in_symbol") or s["in_asset_key"])}'
-        f'{" (captain swapped — double weight lost)" if s.get("was_captain") else ""}</li>'
+        f'{" (captain swapped, double weight lost)" if s.get("was_captain") else ""}</li>'
         for s in transfer.get("swaps", []))
     form = ""
     if is_player:
@@ -594,7 +621,7 @@ def _transfer_panel(league, transfer, swap_assets, players, user):
             for p in transfer.get("my_bag", []))
         in_options = "".join(
             f'<option value="{esc(a["id"])}">'
-            f'{esc(a.get("symbol") or a["id"])} — '
+            f'{esc(a.get("symbol") or a["id"])} · '
             f'{esc(a.get("name") or "")}</option>'
             for a in (swap_assets or []))
         form = f"""
@@ -609,7 +636,7 @@ def _transfer_panel(league, transfer, swap_assets, players, user):
         </label>
         <p class="fineprint" id="swap-captain-warn" hidden>
         Warning: that pick is your captain. The replacement takes
-        the slot at SINGLE weight — the captain's double weight
+        the slot at SINGLE weight. The captain's double weight
         is lost for the rest of the season.</p>
         <button type="submit" id="swap-btn"
         {'disabled' if not remaining else ''}>Make the swap</button>
@@ -617,10 +644,10 @@ def _transfer_panel(league, transfer, swap_assets, players, user):
       </form>"""
     return f"""
   <section class="panel" id="transfer-panel">
-    <h2>Transfer window — open</h2>
+    <h2>Transfer window: open</h2>
     <p class="fineprint">The mid-season window is open (it closes
     when round 3 closes). A swapped-in asset's run starts from
-    the round 2/3 boundary price — no retroactive gains. Every
+    the round 2/3 boundary price, with no retroactive gains. Every
     swap is recorded on the league record and the draft lock is
     never edited.</p>
     {form}
@@ -639,7 +666,7 @@ def season_html(league, season, players, user=None, transfer=None,
     my_wallet = (user or {}).get("wallet")
     parts = []
     if season.get("demo_mode"):
-        parts.append('<p class="demo-label">Demo league — accelerated'
+        parts.append('<p class="demo-label">Demo league, accelerated'
                      ' rounds</p>')
     for rs in season.get("round_states", []):
         if rs["state"] == "PAUSED_DISPUTE":
@@ -654,14 +681,14 @@ def season_html(league, season, players, user=None, transfer=None,
             parts.append(
                 '<div id="standings-live">'
                 + _standings_block(live["standings"], "current",
-                                   f'Round {current} — live table',
+                                   f'Round {current}: live table',
                                    provisional=True,
                                    division=league.get("division"))
                 + "</div>")
         else:
             parts.append(
                 '<div id="standings-live"><h2>Live table</h2>'
-                '<p>The live table is loading — prices refresh on the'
+                '<p>The live table is loading. Prices refresh on the'
                 ' 15-minute tick.</p></div>')
         # Boost arming (§2.2): only for rounds that have not opened.
         if my_wallet and any(p["wallet"] == my_wallet for p in players) \
@@ -714,7 +741,7 @@ def season_html(league, season, players, user=None, transfer=None,
                 f'<div class="round-section" data-round="{fr["round_no"]}"'
                 f'{hidden}>'
                 + _standings_block(rows, "close",
-                                   f'Round {fr["round_no"]} — final',
+                                   f'Round {fr["round_no"]}: final',
                                    division=league.get("division"))
                 + "</div>")
         parts.append(
@@ -760,7 +787,7 @@ def _claims_html(league, claims_list, user=None):
                f'{esc(_short_wallet(c["wallet"]))}</code></a>{badge}')
         if c["state"] == "CLAIMABLE":
             days = max(0, (c["expires_at"] - int(time.time())) // 86400)
-            state = f'CLAIMABLE — {days} days left to claim'
+            state = f'CLAIMABLE: {days} days left to claim'
             if my_wallet == c["wallet"]:
                 state += (
                     f' <button type="button" class="claim-btn"'
@@ -768,13 +795,13 @@ def _claims_html(league, claims_list, user=None):
                     f'<span class="claim-panel" id="claim-panel-{c["id"]}"'
                     f' hidden></span>')
         elif c["state"] in ("CLAIM_REQUESTED", "SENT"):
-            state = "Claim in flight — payment on its way"
+            state = "Claim in flight, payment on its way"
         elif c["state"] == "CONFIRMED":
             tx = solana_client.explorer_tx_url(c["payout_tx_sig"] or "")
-            state = (f'CLAIMED — <a href="{esc(tx)}">payout'
+            state = (f'CLAIMED: <a href="{esc(tx)}">payout'
                      f' transaction</a>')
         elif c["state"] == "EXPIRED":
-            state = ("UNCLAIMED — the 30-day window closed; the prize"
+            state = ("UNCLAIMED. The 30-day window closed; the prize"
                      " stays in the pot wallet and is disclosed on"
                      " the public ledger")
         else:
@@ -786,10 +813,10 @@ def _claims_html(league, claims_list, user=None):
             f'<td>{state}</td></tr>')
     return f"""
   <section class="panel">
-    <h2>Prizes — claimed by the winners</h2>
+    <h2>Prizes are claimed by the winners</h2>
     <p class="fineprint">Prizes are never sent automatically. Each
     winner taps Claim, signs with their own wallet, and the exact
-    amount is paid to that wallet — the network fee is paid by the
+    amount is paid to that wallet. The network fee is paid by the
     pot, never deducted from the prize. Unclaimed prizes stay in
     the pot wallet and are disclosed as UNCLAIMED on the
     <a href="/league/{esc(league['id'])}/ledger">public ledger</a>.</p>
@@ -811,7 +838,7 @@ def _duel_outcome_html(league):
     if not meta.get("outcome"):
         return ""
     if meta["outcome"] == "DRAW":
-        return ('<p class="demo-label">Result: DRAW — the bags'
+        return ('<p class="demo-label">Result: DRAW. The bags'
                 f' finished within {abs(meta.get("margin_pp") or 0):.4f}'
                 ' points. Both stakes were refunded in full,'
                 ' automatically, with no rake.</p>')
@@ -836,12 +863,12 @@ def _group_block(league, group_table):
             f'<li>{esc(div["division"] or "")}: '
             f'<a href="/league/{esc(div["league_id"])}">'
             f'{esc(div["league_name"])}</a>'
-            + (f' — led by <code>{esc(_short_wallet(leader))}</code>'
+            + (f', led by <code>{esc(_short_wallet(leader))}</code>'
                f' ({totals[leader]:+.2f}%)' if leader else '')
             + '</li>')
     return f"""
   <section class="panel">
-    <h2>Season group — {esc(league['season_group'])}</h2>
+    <h2>Season group: {esc(league['season_group'])}</h2>
     <ul class="seats">{''.join(lines)}</ul>
     <p><a href="/groups/{esc(league['season_group'])}">Full
     division tables + promotion / relegation</a></p>
@@ -873,7 +900,7 @@ def _feed_html(league, messages, players, user=None):
                 f'<code>{esc(_short_wallet(m["wallet"]))}</code></a></p>'
                 f'<p>{esc(m["body"])}</p></li>')
     listing = "".join(rows) if rows else \
-        '<li class="feed-msg"><p>Nothing yet — the first event lands here.</p></li>'
+        '<li class="feed-msg"><p>Nothing yet. The first event lands here.</p></li>'
     if not user:
         post_box = ('<p class="fineprint"><a href="/">Sign in</a>'
                     ' to join the talk.</p>')
@@ -922,7 +949,7 @@ def league_page(league, players, accounting, user=None, season=None,
     elif joined:
         join_panel = "<p>You are in. Your seat is reserved.</p>"
     elif league["state"] != "LOBBY":
-        join_panel = f"<p>This league is {esc(league['state'])} — entries are closed.</p>"
+        join_panel = f"<p>This league is {esc(league['state'])}. Entries are closed.</p>"
     elif not paid:
         join_panel = f"""
       <form id="join-free-form" class="form">
@@ -939,11 +966,11 @@ def league_page(league, players, accounting, user=None, season=None,
           <p>Send exactly <strong>{esc(_entry_text(league))}</strong>
           from your wallet to the pot wallet, with the memo below.
           Your seat is confirmed only when the payment is verified
-          on chain — never on trust.</p>
+          on chain, never on trust.</p>
           <p>Pot wallet: <code id="pi-to"></code></p>
           <p>Memo: <code id="pi-memo"></code></p>
           <p>Reference: <code id="pi-ref"></code></p>
-          <button type="button" id="verify-btn">I've paid — verify my entry</button>
+          <button type="button" id="verify-btn">I've paid, verify my entry</button>
           <p id="join-result" class="status"></p>
         </div>
       </div>"""
@@ -996,13 +1023,13 @@ def draft_room_page(league, user=None, demo=False):
     bag right; mobile stacks clock/bag first, then catalogue,
     then board (§9.0). Live state comes from the polling API
     (2s, §9.3) via /static/draft.js."""
-    demo_label = ('<p class="demo-label">Demo league — accelerated'
+    demo_label = ('<p class="demo-label">Demo league, accelerated'
                   ' rounds</p>') if demo else ""
     body = f"""
-  <h1>Draft room — {esc(league['name'])}</h1>
+  <h1>Draft room: {esc(league['name'])}</h1>
   {demo_label}
-  <p class="meta">Snake draft · exclusive ownership — an asset
-  drafted by one player leaves the board for everyone · your
+  <p class="meta">Snake draft with exclusive ownership: an asset
+  drafted by one player leaves the board for everyone. Your
   captain pick counts double. Prices below are for drafting;
   the prices that settle are the snapshots taken at lock.</p>
   <div class="draft-room">
@@ -1024,8 +1051,8 @@ def draft_room_page(league, user=None, demo=False):
     <aside class="draft-side panel">
       <div id="clock-box">
         <h2>On the clock</h2>
-        <p id="on-clock">—</p>
-        <p id="clock" class="clock">—</p>
+        <p id="on-clock"></p>
+        <p id="clock" class="clock"></p>
         <p id="draft-status" class="status"></p>
       </div>
       <h2>My bag</h2>
@@ -1040,7 +1067,7 @@ def draft_room_page(league, user=None, demo=False):
   <script>window.FB_LEAGUE_ID = {esc(repr(league['id']))};</script>
   <script type="module" src="/static/draft.js"></script>
 """
-    return shell(f"Draft room — {league['name']}", body, user)
+    return shell(f"Draft room: {league['name']}", body, user)
 
 
 def _verify_report_html(league, report):
@@ -1051,14 +1078,15 @@ def _verify_report_html(league, report):
     if not report:
         return ""
     check_rows = "".join(
-        f'<tr><td>{"✓" if c["ok"] else "✗"}</td>'
+        f'<tr><td>{CHECK_ICON if c["ok"] else CROSS_ICON}</td>'
         f'<td>{esc(c["name"].replace("_", " "))}</td>'
         f'<td>{esc(c["detail"])}</td></tr>'
         for c in report["checks"])
-    overall = ("✓ every check re-derives green — this result does"
-               " not depend on trusting the server"
+    overall = ("Every check re-derives green. This result does "
+               "not depend on trusting the server"
                if report["ok"] else
-               "✗ at least one check FAILED — see the red rows")
+               "At least one check FAILED. See the rows marked "
+               "with a cross")
     chain_blocks = []
     for entry in report["price_chain"]:
         rows = "".join(
@@ -1067,12 +1095,12 @@ def _verify_report_html(league, report):
             f'<td>{esc(a["source_step"] or "")}</td>'
             f'<td>{_price(a["cross_check_usd"])}</td>'
             f'<td>{"DISPUTED" if a["disputed"] else ""}'
-            f'{"DEAD — last price" if a["dead"] else ""}</td></tr>'
+            f'{"DEAD, last price" if a["dead"] else ""}</td></tr>'
             for a in entry["assets"])
         chain_blocks.append(f"""
     <details class="bag-drill">
       <summary>Round {entry['round_no']} {esc(entry['phase'])}
-      snapshot — {time.strftime('%Y-%m-%d %H:%M', time.gmtime(entry['ts']))}
+      snapshot · {time.strftime('%Y-%m-%d %H:%M', time.gmtime(entry['ts']))}
       UTC · archive SHA-256 <code>{esc((entry['raw_hash'] or '')[:16])}…</code>
       · <a href="/league/{esc(league['id'])}/verify/archive/{esc(entry['archive_file'])}">download the archived response</a></summary>
       <table class="bag-table">
@@ -1093,10 +1121,10 @@ def _verify_report_html(league, report):
     claim_lines = []
     for c in report["claims"]:
         line = (f'<li>Place {c["place"]}: <code>{esc(c["wallet"])}</code>'
-                f' — {ledger.format_amount(c["amount"], c["asset"])}'
-                f' {esc(c["asset"])} — {esc(c["state"])}')
+                f' · {ledger.format_amount(c["amount"], c["asset"])}'
+                f' {esc(c["asset"])} · {esc(c["state"])}')
         if c.get("payout_tx_sig"):
-            line += (f' — <a href="{esc(solana_client.explorer_tx_url(c["payout_tx_sig"]))}">'
+            line += (f' · <a href="{esc(solana_client.explorer_tx_url(c["payout_tx_sig"]))}">'
                      f'payout transaction</a>')
         claim_lines.append(line + "</li>")
     trophy = report.get("trophy")
@@ -1104,12 +1132,12 @@ def _verify_report_html(league, report):
     if trophy:
         trophy_line = (
             f'<p>Trophy: minted to <code>{esc(trophy["winner_wallet"])}</code>'
-            f' ({esc(trophy.get("standard") or "")}) — '
+            f' ({esc(trophy.get("standard") or "")}), '
             f'<a href="{esc(solana_client.explorer_tx_url(trophy["mint_tx_sig"] or ""))}">'
             f'mint transaction</a>, asset <code>{esc(trophy.get("asset_id") or "")}</code>.</p>')
     acct = report["accounting"]
     return f"""
-  <h2>Full re-derivation — settle it yourself</h2>
+  <h2>Full re-derivation: settle it yourself</h2>
   <p><strong>{overall}.</strong> Every number below is recomputed
   from the stored artifacts: the draft document, the archived
   CoinGecko responses, the frozen snapshots, the scoring formula
@@ -1149,21 +1177,21 @@ def verify_page(league, verification, user=None, report=None):
     check anyone can run from the stored rows (§6.1)."""
     if not verification.get("locked"):
         body = f"""
-  <h1>Verify — {esc(league['name'])}</h1>
+  <h1>Verify: {esc(league['name'])}</h1>
   <p>This league's draft has not locked yet. When it does, the
   draft document, its SHA-256 hash and the Solana memo transaction
   committing it will appear here.</p>
   <p><a href="/league/{esc(league['id'])}">Back to the league</a></p>
 """
-        return shell(f"Verify — {league['name']}", body, user)
+        return shell(f"Verify: {league['name']}", body, user)
     doc_json = esc(json.dumps(verification["document"], indent=2,
                               sort_keys=True))
-    match = ("✓ the re-derived hash matches the committed hash"
+    match = ("The re-derived hash matches the committed hash"
              if verification["hash_matches"] and verification["document_matches"]
-             else "✗ MISMATCH — the stored picks do not reproduce the"
+             else "MISMATCH. The stored picks do not reproduce the"
                   " committed hash")
     body = f"""
-  <h1>Verify — {esc(league['name'])}</h1>
+  <h1>Verify: {esc(league['name'])}</h1>
   <p><strong>Draft lock:</strong> {match}.</p>
   <dl class="verify">
     <dt>Committed hash (SHA-256)</dt><dd><code>{esc(verification['committed_hash'])}</code></dd>
@@ -1182,7 +1210,7 @@ def verify_page(league, verification, user=None, report=None):
   <p><a href="/league/{esc(league['id'])}">Back to the league</a> ·
      <a href="/league/{esc(league['id'])}/ledger">Public ledger</a></p>
 """
-    return shell(f"Verify — {league['name']}", body, user)
+    return shell(f"Verify: {league['name']}", body, user)
 
 
 def ledger_page(league, rows, accounting, league_claims, user=None):
@@ -1190,7 +1218,7 @@ def ledger_page(league, rows, accounting, league_claims, user=None):
     body_rows = []
     for r in rows:
         tx = (f'<a href="{esc(solana_client.explorer_tx_url(r["tx_sig"]))}">'
-              f'{esc(r["tx_sig"][:12])}…</a>') if r["tx_sig"] else "—"
+              f'{esc(r["tx_sig"][:12])}…</a>') if r["tx_sig"] else "n/a"
         body_rows.append(
             f'<tr><td>{esc(r["kind"])}</td>'
             f'<td><code>{esc(r["wallet"] or "")}</code></td>'
@@ -1202,7 +1230,7 @@ def ledger_page(league, rows, accounting, league_claims, user=None):
         if c["state"] == "CLAIMABLE":
             days = max(0, (c["expires_at"] - int(time.time())) // 86400)
             awaiting.append(
-                f'<li>Awaiting claim: <code>{esc(c["wallet"])}</code> — '
+                f'<li>Awaiting claim: <code>{esc(c["wallet"])}</code> · '
                 f'{ledger.format_amount(c["amount"], c["asset"])} {esc(c["asset"])}'
                 f' ({days} days left)</li>')
     recon = (
@@ -1213,7 +1241,7 @@ def ledger_page(league, rows, accounting, league_claims, user=None):
            f'{ledger.format_amount(accounting["unclaimed"], asset)} {esc(asset)}'
            if accounting["unclaimed"] else ""))
     body = f"""
-  <h1>Ledger — {esc(league['name'])}</h1>
+  <h1>Ledger: {esc(league['name'])}</h1>
   <p class="meta">Every money movement for this league, in time
   order. Reconstruct the same numbers from the pot wallet's chain
   history plus the league reference key
@@ -1227,7 +1255,7 @@ def ledger_page(league, rows, accounting, league_claims, user=None):
   </table>
   <p><a href="/league/{esc(league['id'])}">Back to the league</a></p>
 """
-    return shell(f"Ledger — {league['name']}", body, user)
+    return shell(f"Ledger: {league['name']}", body, user)
 
 
 def player_page(profile, user=None):
@@ -1247,7 +1275,7 @@ def player_page(profile, user=None):
                         f'{division_badge(current["division"])}{when}</p>')
     else:
         current_line = ('<p class="meta">Not placed in a division '
-                        'yet — finish a season in a division group '
+                        'yet. Finish a season in a division group '
                         'to earn your standing.</p>')
     record = profile["duel_record"]
     claimable = profile.get("claims_claimable") or []
@@ -1266,8 +1294,8 @@ def player_page(profile, user=None):
                     f' hidden></span>')
             items.append(
                 f'<li><a href="/league/{esc(c["league_id"])}">'
-                f'{esc(c.get("league_name") or c["league_id"])}</a> — '
-                f'{esc(amount)} — {days} days left to claim{button}</li>')
+                f'{esc(c.get("league_name") or c["league_id"])}</a> · '
+                f'{esc(amount)} · {days} days left to claim{button}</li>')
         waiting = f"""
   <section class="panel">
     <h2>Prizes waiting for {'you' if mine else 'this player'}</h2>
@@ -1286,9 +1314,9 @@ def player_page(profile, user=None):
     if claimed:
         items = "".join(
             f'<li><a href="/league/{esc(c["league_id"])}">'
-            f'{esc(c.get("league_name") or c["league_id"])}</a> — '
+            f'{esc(c.get("league_name") or c["league_id"])}</a> · '
             f'{ledger.format_amount(c["amount"], c["asset"])}'
-            f' {esc(c["asset"])} — '
+            f' {esc(c["asset"])} · '
             f'<a href="{esc(solana_client.explorer_tx_url(c["payout_tx_sig"] or ""))}">'
             f'payout transaction</a></li>'
             for c in claimed)
@@ -1308,7 +1336,7 @@ def player_page(profile, user=None):
         items = "".join(
             f'<li><a href="/league/{esc(t["league_id"])}">'
             f'{esc(t["league_name"])}</a>'
-            f'{division_badge(t.get("division"))} — '
+            f'{division_badge(t.get("division"))} · '
             f'<a href="{esc(solana_client.explorer_tx_url(t["mint_tx_sig"] or ""))}">'
             f'mint transaction</a> · asset <code>'
             f'{esc(t.get("asset_id") or "")}</code></li>'
@@ -1326,7 +1354,7 @@ def player_page(profile, user=None):
     <h2>Trophies</h2>
     <p class="fineprint">One championship trophy per division
     title, minted to this wallet.</p>
-    <p>No trophies yet — win a division title to mint one.</p>
+    <p>No trophies yet. Win a division title to mint one.</p>
   </section>"""
     history = profile.get("division_history") or []
     history_block = """
@@ -1335,7 +1363,7 @@ def player_page(profile, user=None):
     <p class="fineprint">Divisions are prestige only: moving up
     or down changes your standing, never your money. The record
     is permanent and public.</p>
-    <p>No division seasons yet — finish a season in a division
+    <p>No division seasons yet. Finish a season in a division
     group and the record lands here, season by season.</p>
   </section>"""
     if history:
@@ -1349,8 +1377,8 @@ def player_page(profile, user=None):
             elif h["state"] == "SETTLED":
                 move_text = "Stayed"
             else:
-                move_text = "—"
-            finish = (f'#{h["place"]}' if h.get("place") else "—") \
+                move_text = "No move"
+            finish = (f'#{h["place"]}' if h.get("place") else "in play") \
                 + (" · champion" if h.get("champion") else "")
             rows.append(
                 f'<tr><td>{esc(h["season_group"])}</td>'
@@ -1373,7 +1401,7 @@ def player_page(profile, user=None):
     </table>
     <div class="standing-cards">{''.join(
         f'<article class="standing-card"><p><strong>'
-        f'{esc(h["season_group"])} — {esc(h["division"] or "")}</strong></p>'
+        f'{esc(h["season_group"])} · {esc(h["division"] or "")}</strong></p>'
         f'<p class="meta">{esc(h["league_name"])} · '
         f'{"#" + str(h["place"]) if h.get("place") else "in play"} · '
         f'{_pct(h.get("total_pct"))}</p></article>'
@@ -1382,7 +1410,7 @@ def player_page(profile, user=None):
     played = profile.get("leagues_played") or []
     played_items = "".join(
         f'<li><a href="/league/{esc(lg["id"])}">{esc(lg["name"])}</a>'
-        f' — {esc(_state_label(lg["state"]))}'
+        f' · {esc(_state_label(lg["state"]))}'
         f'{division_badge(lg.get("division"))}</li>'
         for lg in played)
     body = f"""
@@ -1402,4 +1430,4 @@ def player_page(profile, user=None):
                         '<li>No leagues yet.</li>'}</ul>
   </section>
 """
-    return shell(f"Player — {name}", body, user)
+    return shell(f"Player: {name}", body, user)

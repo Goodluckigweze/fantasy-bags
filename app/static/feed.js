@@ -20,7 +20,7 @@ function when(ts) {
 function renderMessages(messages) {
   if (!list) return;
   if (!messages.length) {
-    list.innerHTML = '<li class="feed-msg"><p>Nothing yet — the first event lands here.</p></li>';
+    list.innerHTML = '<li class="feed-msg"><p>Nothing yet. The first event lands here.</p></li>';
     return;
   }
   list.innerHTML = messages.map(m => {

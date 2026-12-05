@@ -19,7 +19,7 @@ if (form) {
       });
       const data = await resp.json();
       if (!resp.ok) throw new Error(data.error || "could not create the duel");
-      out.textContent = "Duel created — opening it so you can stake…";
+      out.textContent = "Duel created. Opening it so you can stake…";
       window.location.href = `/league/${data.duel.id}`;
     } catch (err) {
       out.textContent = err.message;

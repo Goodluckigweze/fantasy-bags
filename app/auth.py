@@ -313,13 +313,13 @@ def bind_wallet(privy_user_id, wallet, nonce, signature, db_path=None,
         (nonce or "",),
     ).fetchone()
     if row is None:
-        raise AuthError("unknown bind nonce — request a fresh one")
+        raise AuthError("unknown bind nonce, request a fresh one")
     if row["privy_user_id"] != privy_user_id:
         raise AuthError("bind nonce was issued to a different user")
     if row["wallet"] != wallet:
         raise AuthError("bind nonce was issued for a different wallet")
     if now > row["expires_at"]:
-        raise AuthError("bind nonce expired — request a fresh one")
+        raise AuthError("bind nonce expired, request a fresh one")
     # Consume on first use, atomically: a replayed or racing
     # second attempt finds consumed=1 and is rejected, whether or
     # not the first attempt's signature verified.
@@ -329,7 +329,7 @@ def bind_wallet(privy_user_id, wallet, nonce, signature, db_path=None,
     )
     conn.commit()
     if cur.rowcount != 1:
-        raise AuthError("bind nonce already used — request a fresh one")
+        raise AuthError("bind nonce already used, request a fresh one")
     if verifier is None:
         from .claims import verify_ed25519
 
