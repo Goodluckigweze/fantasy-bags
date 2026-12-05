@@ -33,6 +33,7 @@ import os
 import time
 
 from . import db as dbmod
+from . import ledger as ledger_mod
 from . import solana_client
 
 CLAIM_STATES = ("CLAIMABLE", "CLAIM_REQUESTED", "SENT", "CONFIRMED", "EXPIRED")
@@ -278,6 +279,98 @@ def mark_confirmed(claim_id, db_path=None):
     )
     conn.commit()
     return get_claim(claim_id, db_path=db_path)
+
+
+# --- claim execution (Day 6, §3.5 step 3) ---------------------------------------
+
+def _default_confirmer(signature):
+    """Poll the cluster until the payout tx is confirmed/finalized
+    (app.solana_client.wait_for_confirmation — the Day-2 pattern).
+    True = confirmed; False = not yet (the claim stays SENT and a
+    later sweep finishes it); a transaction that FAILED on chain
+    raises ClaimError — that must never be mistaken for success."""
+    try:
+        solana_client.wait_for_confirmation(signature)
+        return True
+    except solana_client.RPCError as e:
+        if "failed on chain" in str(e):
+            raise ClaimError(str(e))
+        return False
+
+
+def execute_claim(claim_id, sidecar=None, db_path=None, confirmer=None):
+    """The claim executor (§8.2): for a CLAIM_REQUESTED claim,
+    instruct the pot sidecar to transfer the exact claim amount to
+    the winner's wallet, then mark SENT (PAYOUT ledger row) and
+    CONFIRMED once the tx confirms. The network fee is paid from
+    the pot wallet's SOL float by the sidecar — the transfer is
+    for the full claim amount, never amount-minus-fee (§4.2).
+
+    Exactly once: only a CLAIM_REQUESTED claim can instruct a
+    transfer, and request_claim() can produce that state exactly
+    once. Re-running the executor on a SENT claim only polls for
+    confirmation; on a CONFIRMED claim it is a no-op. If a PAYOUT
+    ledger row already exists (a previous run sent the transfer
+    and wrote the row, then died before updating the claim), the
+    row's signature is adopted — never a second transfer.
+    """
+    claim = get_claim(claim_id, db_path=db_path)
+    if claim is None:
+        raise ClaimError("claim not found")
+    if claim["state"] in ("CONFIRMED", "EXPIRED"):
+        return claim
+    if claim["state"] == "CLAIMABLE":
+        raise ClaimError(
+            "claim has not been requested — the winner must sign"
+            " the claim message first (§3.5)")
+    confirm = confirmer or _default_confirmer
+    if claim["state"] == "CLAIM_REQUESTED":
+        conn = dbmod.connect(db_path)
+        row = conn.execute(
+            "SELECT tx_sig FROM money_ledger WHERE league_id=?"
+            " AND wallet=? AND kind='PAYOUT'",
+            (claim["league_id"], claim["wallet"])).fetchone()
+        if row is not None and row["tx_sig"]:
+            conn.execute(
+                "UPDATE claims SET state='SENT', payout_tx_sig=?"
+                " WHERE id=? AND state='CLAIM_REQUESTED'",
+                (row["tx_sig"], claim_id))
+            conn.commit()
+            claim = get_claim(claim_id, db_path=db_path)
+        else:
+            client = sidecar if sidecar is not None \
+                else solana_client.SidecarClient()
+            result = client.transfer(
+                claim["wallet"],
+                ledger_mod.format_amount(claim["amount"], claim["asset"]),
+                claim["asset"], kind="PAYOUT")
+            signature = result.get("signature") \
+                if isinstance(result, dict) else None
+            if not signature:
+                raise ClaimError(f"sidecar transfer failed: {result}")
+            claim = mark_sent(claim_id, signature, db_path=db_path)
+    # claim is SENT here: poll for confirmation.
+    if claim["state"] == "SENT" and claim.get("payout_tx_sig"):
+        if confirm(claim["payout_tx_sig"]):
+            claim = mark_confirmed(claim_id, db_path=db_path)
+    return claim
+
+
+def confirm_pending_claims(db_path=None, confirmer=None):
+    """Sweep: finish SENT claims whose payout tx has since
+    confirmed on chain (§8.2 claim executor, confirmation leg).
+    Returns the claims this run moved to CONFIRMED."""
+    confirm = confirmer or _default_confirmer
+    done = []
+    for claim in list_claims(db_path=db_path):
+        if claim["state"] != "SENT" or not claim.get("payout_tx_sig"):
+            continue
+        try:
+            if confirm(claim["payout_tx_sig"]):
+                done.append(mark_confirmed(claim["id"], db_path=db_path))
+        except ClaimError:
+            continue  # failed tx: surfaced by the health job, not here
+    return done
 
 
 def expire_claims(db_path=None, now=None):

@@ -1,0 +1,337 @@
+"""Fantasy Bags — season settlement + refunds (spec §3.5, §3.7,
+§4.3, §4.4, §6.3, §8.2).
+
+Settlement runs when a league's final round has closed and the
+league sits in SETTLING (app/lifecycle.py freezes the standings
+and makes that transition; a final round PAUSED on a disputed
+price never reaches SETTLING, and this module double-checks the
+gate — settlement never proceeds on a disputed price, §5.3).
+
+Order of operations (§3.5):
+  1. final standings from the frozen scores (§2.8 tie groups);
+  2. prizes via scoring.prizes_for_standings();
+  3. the RAKE transfer to the house wallet executes via the
+     sidecar — it is house revenue, not a prize, so it is NOT
+     claimed (Directive 7) — one RAKE ledger row with its tx;
+  4. one claim record per prize via claims.create_claim —
+     NO prize money moves at settlement; winners claim (§3.5);
+  5. the champion's trophy mints (§6.3);
+  6. league state -> SETTLED.
+
+Idempotent: every step first checks whether its artifact already
+exists (RAKE row, claim rows, trophy row), so re-running
+settlement on a SETTLING or SETTLED league fills only what is
+missing and never moves money twice. The ledger's partial unique
+index on (league, wallet, RAKE|PAYOUT) is the second barrier.
+
+Refunds (§4.4) are the mirror image: automatic, full-amount,
+rake-free, executed by the refund runner for CANCELLED leagues —
+they return the player's own money and never use the claim flow.
+Each refund is keyed to the wallet's single ENTRY row, so a
+second runner pass finds the REFUND row and sends nothing.
+"""
+import time
+
+from . import claims as claims_mod
+from . import db as dbmod
+from . import leagues as leagues_mod
+from . import ledger, lifecycle, scoring, solana_client
+
+
+class SettlementError(Exception):
+    pass
+
+
+def _default_confirmer(signature):
+    """Poll getSignatureStatuses until confirmed/finalized (the
+    Day-2 pattern). True = confirmed; False = not yet (the row
+    stays SENT and a later pass finishes it); a failed transaction
+    raises SettlementError."""
+    try:
+        solana_client.wait_for_confirmation(signature)
+        return True
+    except solana_client.RPCError as e:
+        if "failed on chain" in str(e):
+            raise SettlementError(str(e))
+        return False
+
+
+def _set_ledger_state(row_id, state, db_path=None):
+    conn = dbmod.connect(db_path)
+    conn.execute("UPDATE money_ledger SET state=? WHERE id=?",
+                 (state, row_id))
+    conn.commit()
+
+
+def league_pot(league, db_path=None):
+    """The pot settlement splits, in smallest units: verified
+    ledger inflows (SEED + ENTRY rows in a counted state, §4.5).
+    A free league whose seed was recorded only on the league row
+    falls back to seed_amount."""
+    accounting = ledger.pot_accounting(league["id"], db_path=db_path)
+    pot = accounting["inflows"]
+    if pot == 0 and league.get("seed_amount"):
+        pot = int(league["seed_amount"])
+    return pot
+
+
+# --- settlement -------------------------------------------------------------
+
+def settle_league(league_id, sidecar=None, db_path=None, now=None,
+                  confirmer=None):
+    """Settle one league (§3.5). Works on SETTLING leagues; on a
+    SETTLED league it fills any missing piece (e.g. a trophy mint
+    that failed on the first pass) and otherwise changes nothing.
+    """
+    now = int(time.time()) if now is None else int(now)
+    league = leagues_mod.get_league(league_id, db_path=db_path)
+    if league is None:
+        raise SettlementError("league not found")
+    if league["state"] not in ("SETTLING", "SETTLED"):
+        raise SettlementError(
+            f"league is {league['state']} — settlement needs the"
+            " final round closed (SETTLING)")
+    # Dispute gate (§5.3): every round CLOSED, the final round in
+    # particular — a PAUSED_DISPUTE final must be resolved through
+    # lifecycle.resolve_dispute (§8.3) before money moves.
+    total = lifecycle.rounds_total(league)
+    states = {r["round_no"]: r["state"]
+              for r in lifecycle.round_states(league_id, db_path=db_path)}
+    for rn in range(1, total + 1):
+        if states.get(rn) == "PAUSED_DISPUTE":
+            raise SettlementError(
+                f"round {rn} is PAUSED_DISPUTE — resolve it via the"
+                " admin path (§8.3) before settlement")
+        if states.get(rn) != "CLOSED":
+            raise SettlementError(f"round {rn} is not closed yet")
+    confirm = confirmer or _default_confirmer
+    client = sidecar if sidecar is not None \
+        else solana_client.SidecarClient()
+    asset = league["entry_asset"]
+    paid = asset != "NONE"
+    standings = lifecycle.final_standings(league_id, db_path=db_path)
+    groups = standings["groups"]
+    pot = league_pot(league, db_path=db_path)
+    rake, prizes = scoring.prizes_for_standings(groups, pot, paid=paid)
+    result = {"league_id": league_id, "pot": pot, "asset": asset,
+              "rake": rake, "prizes": {}, "claims": [],
+              "trophy": None, "trophy_error": None}
+
+    # 3. Rake — automatic transfer to the house wallet (paid only).
+    if paid and rake > 0:
+        house = solana_client.house_wallet_address()
+        if not house:
+            raise SettlementError("house wallet is not configured")
+        rows = [r for r in ledger.list_rows(league_id, db_path=db_path)
+                if r["kind"] == "RAKE"]
+        if rows:
+            row = rows[0]
+            result["rake_tx"] = row["tx_sig"]
+            if row["state"] == "SENT" and row["tx_sig"] \
+                    and confirm(row["tx_sig"]):
+                _set_ledger_state(row["id"], "CONFIRMED", db_path=db_path)
+                row = dict(row, state="CONFIRMED")
+            result["rake_state"] = row["state"]
+        else:
+            sent = client.transfer(
+                house, ledger.format_amount(rake, asset), asset,
+                kind="RAKE")
+            signature = sent.get("signature") \
+                if isinstance(sent, dict) else None
+            if not signature:
+                raise SettlementError(f"rake transfer failed: {sent}")
+            row_id = ledger.append_row(
+                league_id, "RAKE", house, rake, asset,
+                tx_sig=signature, state="SENT", db_path=db_path, now=now)
+            state = "SENT"
+            if confirm(signature):
+                _set_ledger_state(row_id, "CONFIRMED", db_path=db_path)
+                state = "CONFIRMED"
+            result["rake_tx"] = signature
+            result["rake_state"] = state
+
+    # 4. Prize claims — records only; no money moves (Directive 7).
+    for wallet, (place, amount) in prizes.items():
+        try:
+            claim = claims_mod.create_claim(
+                league_id, wallet, place, amount, asset,
+                db_path=db_path, now=now)
+        except Exception:
+            claim = next(
+                (c for c in claims_mod.list_claims(league_id=league_id,
+                                                  db_path=db_path)
+                 if c["wallet"] == wallet), None)
+            if claim is None:
+                raise
+        result["prizes"][wallet] = (place, amount)
+        result["claims"].append(claim)
+
+    # 5. Trophy for the champion (§6.3) — not money, not claimed.
+    champion = groups[0][0] if groups and groups[0] else None
+    if champion:
+        conn = dbmod.connect(db_path)
+        existing = conn.execute(
+            "SELECT * FROM trophies WHERE league_id=?",
+            (league_id,)).fetchone()
+        if existing:
+            result["trophy"] = dict(existing)
+        else:
+            players = leagues_mod.list_players(league_id, db_path=db_path)
+            lock_time = league.get("lock_time") or now
+            season = "%s → %s" % (
+                time.strftime("%Y-%m-%d", time.gmtime(lock_time)),
+                time.strftime("%Y-%m-%d", time.gmtime(now)))
+            metadata = {
+                "name": f"Fantasy Bags Champion — {league['name']}",
+                "league_name": league["name"],
+                "season": season,
+                "final_score": f"{standings['totals'].get(champion, 0.0):+.2f}%",
+                "players": len(players),
+                "attributes": [
+                    {"trait_type": "league", "value": league["name"]},
+                    {"trait_type": "season", "value": season},
+                    {"trait_type": "final_score",
+                     "value": f"{standings['totals'].get(champion, 0.0):+.2f}%"},
+                    {"trait_type": "players", "value": str(len(players))},
+                ],
+            }
+            try:
+                mint = client.mint_trophy(champion, metadata)
+                conn.execute(
+                    "INSERT INTO trophies(league_id, winner_wallet,"
+                    " mint_tx_sig, asset_id, standard, created_at)"
+                    " VALUES (?,?,?,?,?,?)",
+                    (league_id, champion, mint.get("signature"),
+                     mint.get("asset_id"), mint.get("standard"), now))
+                conn.commit()
+                result["trophy"] = {
+                    "league_id": league_id, "winner_wallet": champion,
+                    "mint_tx_sig": mint.get("signature"),
+                    "asset_id": mint.get("asset_id"),
+                    "standard": mint.get("standard"),
+                    "created_at": now}
+            except Exception as e:
+                # The trophy is retried on the next settlement pass;
+                # it never blocks the money (§6.3: the promise is
+                # the trophy lands — settlement records the failure
+                # loudly instead of hiding it).
+                result["trophy_error"] = str(e)
+
+    # 6. State -> SETTLED.
+    if league["state"] != "SETTLED":
+        conn = dbmod.connect(db_path)
+        conn.execute("UPDATE leagues SET state='SETTLED' WHERE id=?",
+                     (league_id,))
+        conn.commit()
+    result["state"] = "SETTLED"
+    return result
+
+
+def settle_ready_leagues(sidecar=None, db_path=None, now=None,
+                         confirmer=None):
+    """The settlement leg of the boundary settler (§8.2): settle
+    every league sitting in SETTLING. A league whose final round
+    is dispute-paused never reaches SETTLING, so it is not seen
+    here; a resolved dispute lands in SETTLING via
+    lifecycle.resolve_dispute and the next pass settles it — no
+    manual DB surgery. Returns one entry per league attempted."""
+    out = []
+    for league in leagues_mod.list_leagues(db_path=db_path):
+        if league["state"] != "SETTLING":
+            continue
+        try:
+            out.append(settle_league(
+                league["id"], sidecar=sidecar, db_path=db_path,
+                now=now, confirmer=confirmer))
+        except (SettlementError, solana_client.SidecarError) as e:
+            out.append({"league_id": league["id"], "error": str(e)})
+    return out
+
+
+# --- refunds (§4.4) -----------------------------------------------------------
+
+def refund_league(league_id, sidecar=None, db_path=None, now=None,
+                  confirmer=None):
+    """Refund every verified entry of a CANCELLED league, in full,
+    automatically (§4.4). Exactly once per entry: a wallet's
+    REFUND row is written when its refund is sent, and a later
+    pass finds it and sends nothing."""
+    now = int(time.time()) if now is None else int(now)
+    league = leagues_mod.get_league(league_id, db_path=db_path)
+    if league is None:
+        raise SettlementError("league not found")
+    if league["state"] != "CANCELLED":
+        raise SettlementError(
+            f"league is {league['state']} — refunds run on"
+            " CANCELLED leagues only")
+    confirm = confirmer or _default_confirmer
+    client = sidecar if sidecar is not None \
+        else solana_client.SidecarClient()
+    rows = ledger.list_rows(league_id, db_path=db_path)
+    refunded = {r["wallet"] for r in rows if r["kind"] == "REFUND"}
+    sent = []
+    for row in rows:
+        if row["kind"] != "ENTRY" or row["wallet"] in refunded:
+            continue
+        if row["state"] not in ledger.COUNTED_STATES:
+            continue
+        result = client.transfer(
+            row["wallet"],
+            ledger.format_amount(row["amount"], row["asset"]),
+            row["asset"], kind="REFUND")
+        signature = result.get("signature") \
+            if isinstance(result, dict) else None
+        if not signature:
+            raise SettlementError(f"refund transfer failed: {result}")
+        row_id = ledger.append_row(
+            league_id, "REFUND", row["wallet"], row["amount"],
+            row["asset"], tx_sig=signature, state="SENT",
+            db_path=db_path, now=now)
+        state = "SENT"
+        if confirm(signature):
+            _set_ledger_state(row_id, "CONFIRMED", db_path=db_path)
+            state = "CONFIRMED"
+        sent.append({"wallet": row["wallet"], "amount": row["amount"],
+                     "asset": row["asset"], "tx_sig": signature,
+                     "state": state})
+    return {"league_id": league_id, "refunds": sent,
+            "already_refunded": sorted(w for w in refunded if w)}
+
+
+def run_pending_refunds(sidecar=None, db_path=None, now=None,
+                        confirmer=None):
+    """The §8.2 refund runner: first the §3.7 deadline exit — a
+    LOBBY league past its draft deadline with fewer than
+    MIN_PAID_TO_START players is cancelled by the system — then
+    refunds for every CANCELLED league. Returns the actions."""
+    now = int(time.time()) if now is None else int(now)
+    actions = []
+    for league in leagues_mod.list_leagues(db_path=db_path):
+        if league["state"] == "LOBBY" \
+                and league.get("draft_deadline") \
+                and now > league["draft_deadline"] \
+                and leagues_mod.player_count(league["id"],
+                                             db_path=db_path) \
+                < leagues_mod.MIN_PAID_TO_START:
+            conn = dbmod.connect(db_path)
+            conn.execute(
+                "UPDATE leagues SET state='CANCELLED' WHERE id=?",
+                (league["id"],))
+            conn.commit()
+            actions.append({"league_id": league["id"],
+                            "action": "deadline_cancelled"})
+    for league in leagues_mod.list_leagues(db_path=db_path):
+        if league["state"] != "CANCELLED":
+            continue
+        try:
+            result = refund_league(
+                league["id"], sidecar=sidecar, db_path=db_path,
+                now=now, confirmer=confirmer)
+            if result["refunds"]:
+                actions.append({"league_id": league["id"],
+                                "action": "refunded",
+                                "refunds": result["refunds"]})
+        except (SettlementError, solana_client.SidecarError) as e:
+            actions.append({"league_id": league["id"],
+                            "action": "refund_error", "error": str(e)})
+    return actions

@@ -212,6 +212,43 @@ def get_sol_balance(address, url=None):
     return int(rpc_call("getBalance", [address], url=url)["value"])
 
 
+def get_signature_status(signature, url=None):
+    """One getSignatureStatuses read for a signature: the status
+    dict ({confirmationStatus, err, slot, ...}) or None when the
+    cluster has not seen the transaction yet."""
+    resp = rpc_call(
+        "getSignatureStatuses",
+        [[signature], {"searchTransactionHistory": True}], url=url)
+    values = (resp or {}).get("value") or []
+    return values[0] if values else None
+
+
+def wait_for_confirmation(signature, url=None, timeout=90, interval=2.0):
+    """Poll getSignatureStatuses until the transaction is confirmed
+    or finalized (the Day-2 confirmation pattern: the sidecar
+    returns the signature immediately after send; confirmation is
+    established by polling the cluster, never by trusting the
+    send call). Returns the final status dict. Raises RPCError on
+    a failed transaction or on timeout."""
+    deadline = time.time() + timeout
+    last = None
+    while True:
+        last = get_signature_status(signature, url=url)
+        if last is not None:
+            if last.get("err") is not None:
+                raise RPCError(
+                    f"transaction {signature} failed on chain:"
+                    f" {last['err']}")
+            if last.get("confirmationStatus") in ("confirmed",
+                                                  "finalized"):
+                return last
+        if time.time() >= deadline:
+            raise RPCError(
+                f"transaction {signature} not confirmed within"
+                f" {timeout}s (last status: {last})")
+        time.sleep(interval)
+
+
 # --- entry payment verification (§3.2 step 4) -------------------------------------
 
 def _account_keys(message, meta):
