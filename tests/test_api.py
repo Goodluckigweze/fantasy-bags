@@ -138,6 +138,20 @@ class TestLeagueApi(ApiTestCase):
         self.assertEqual(body["accounting"]["balance"], 0)
         self.assertEqual(body["rows"], [])
 
+    def test_standings_json_for_lobby_league(self):
+        # Day 5 (§9.4): a league that has not locked has frozen
+        # rounds = none and no live table — the payload is honest
+        # about it and needs no CoinGecko call.
+        league = self.create_usdc_league()
+        status, body = self.call(
+            "GET", f"/api/leagues/{league['id']}/standings",
+            cookie=self.cookie)
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["state"], "LOBBY")
+        self.assertEqual(body["frozen_rounds"], [])
+        self.assertIsNone(body["live"])
+        self.assertEqual(body["cumulative"], {})
+
 
 class TestClaimApi(ApiTestCase):
     def test_claim_request_with_real_signature(self):
