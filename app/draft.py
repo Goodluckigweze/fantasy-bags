@@ -418,7 +418,8 @@ def make_pick(league_id, wallet, asset_key, db_path=None, now=None):
             "auto_picked": False, "draft_state": state}
 
 
-def advance_timeouts(league_id, db_path=None, now=None, sidecar=None):
+def advance_timeouts(league_id, db_path=None, now=None, sidecar=None,
+                     cg_client=None):
     """Run the clock (§3.3 step 3): auto-pick every expired turn,
     and close an expired captain window (default captains, then
     lock). Returns the list of actions taken. Called by the draft
@@ -465,12 +466,12 @@ def advance_timeouts(league_id, db_path=None, now=None, sidecar=None):
         if draft["state"] == "CAPTAIN" and draft["captain_deadline"] is not None \
                 and now >= draft["captain_deadline"]:
             lock = finalize_and_lock(league_id, db_path=db_path, now=now,
-                                     sidecar=sidecar)
+                                     sidecar=sidecar, cg_client=cg_client)
             actions.append({"type": "draft_lock", **lock})
             break
         if draft["state"] == "LOCK_READY":
             lock = finalize_and_lock(league_id, db_path=db_path, now=now,
-                                     sidecar=sidecar)
+                                     sidecar=sidecar, cg_client=cg_client)
             actions.append({"type": "draft_lock", **lock})
             break
         break
@@ -480,7 +481,7 @@ def advance_timeouts(league_id, db_path=None, now=None, sidecar=None):
 # --- captain -----------------------------------------------------------------------
 
 def set_captain(league_id, wallet, asset_key, db_path=None, now=None,
-                sidecar=None):
+                sidecar=None, cg_client=None):
     """Name one of your picks as captain (§2.3) during the captain
     window. The captain's paper position is $2,000 — double weight
     (§2.2). When every player has a captain, the draft locks."""
@@ -518,7 +519,8 @@ def set_captain(league_id, wallet, asset_key, db_path=None, now=None,
         return {"league_id": league_id, "wallet": wallet,
                 "asset_key": asset_key,
                 "lock": finalize_and_lock(league_id, db_path=db_path,
-                                          now=now, sidecar=sidecar)}
+                                          now=now, sidecar=sidecar,
+                                          cg_client=cg_client)}
     return {"league_id": league_id, "wallet": wallet,
             "asset_key": asset_key, "lock": None}
 
@@ -550,11 +552,22 @@ def _iso(ts):
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
 
 
-def _opening_snapshot(league_id, picks, db_path, now):
-    """Round-1 OPEN snapshot at lock (§3.3 step 5): the catalogue
-    price of every drafted asset, archived raw + hashed (§5.3).
-    Day 5 swaps the price source for the settlement ladder; the
-    storage shape (rows + archive + hash) is the ladder's."""
+def _opening_snapshot(league_id, picks, db_path, now, cg_client=None):
+    """Round-1 OPEN snapshot at lock (§3.3 step 5), archived raw +
+    hashed (§5.3). Day 5: the price source is the §5.3 settlement
+    ladder (app/snapshots.py) whenever a CoinGecko client is
+    available — the lock in production and in the hosted games
+    always passes one. The catalogue price remains the fallback
+    when the ladder cannot run (no client, API down): the source
+    step on every row says which source priced it, honestly."""
+    if cg_client is not None:
+        try:
+            from . import snapshots as snap_mod
+            snap = snap_mod.take_snapshot(
+                cg_client, league_id, "OPEN", 1, now, db_path=db_path)
+            return snap["raw_hash"], snap["prices"]
+        except Exception:
+            pass  # fall through to the catalogue source below
     conn = dbmod.connect(db_path)
     prices = {}
     for p in picks:
@@ -575,7 +588,8 @@ def _opening_snapshot(league_id, picks, db_path, now):
             " round_no, ts, asset_key, price_usd, source_step, raw_hash,"
             " disputed) VALUES (?,?,?,?,?,?,?,?,0)",
             (league_id, "OPEN", 1, now, key, price,
-             "catalogue price at draft lock (Day-4 source)", raw_hash))
+             "catalogue price at draft lock (ladder unavailable)",
+             raw_hash))
     conn.commit()
     base = Path(db_path).parent if db_path else dbmod.DEFAULT_DB_PATH.parent
     archive_dir = base / "snapshots" / league_id
@@ -617,7 +631,8 @@ def canonical_hash(doc):
     return hashlib.sha256(raw).hexdigest(), raw
 
 
-def finalize_and_lock(league_id, db_path=None, now=None, sidecar=None):
+def finalize_and_lock(league_id, db_path=None, now=None, sidecar=None,
+                      cg_client=None):
     """Close the draft (§3.3 steps 4-5): default captains for
     players who never chose (first pick, §2.3), opening snapshot,
     canonical hash, memo commit via the sidecar, state -> LIVE.
@@ -652,7 +667,8 @@ def finalize_and_lock(league_id, db_path=None, now=None, sidecar=None):
         picks = list_picks(league_id, db_path=db_path)
 
     snapshot_hash, _prices = _opening_snapshot(league_id, picks,
-                                               db_path, now)
+                                               db_path, now,
+                                               cg_client=cg_client)
     doc = build_lock_document(league, picks, snapshot_hash, now,
                               db_path=db_path)
     doc_hash, raw = canonical_hash(doc)
@@ -732,7 +748,8 @@ def picks_locked(league_id, db_path=None):
 
 # --- state for the draft room (§9.3) ---------------------------------------------------
 
-def draft_state(league_id, db_path=None, now=None, sidecar=None):
+def draft_state(league_id, db_path=None, now=None, sidecar=None,
+                cg_client=None):
     """Everything the draft room renders: clock, on-the-clock
     player, board, bags. Runs the clock first (§3.3 step 3) so a
     poll always sees the true state."""
@@ -743,7 +760,7 @@ def draft_state(league_id, db_path=None, now=None, sidecar=None):
     actions = []
     if league["state"] == "DRAFTING":
         actions = advance_timeouts(league_id, db_path=db_path, now=now,
-                                   sidecar=sidecar)
+                                   sidecar=sidecar, cg_client=cg_client)
         league = leagues_mod.get_league(league_id, db_path=db_path)
     draft = get_draft(league_id, db_path=db_path)
     players = leagues_mod.list_players(league_id, db_path=db_path)
