@@ -4,6 +4,89 @@ Live-walkthrough script per spec §11 / Directive 4: every screen is the real ap
 
 ## Build / gate evidence log
 
+### Day 6 (Dec 5) — settlement, claim execution, Verify
+
+- **Settlement pipeline (`app/settlement.py`, §3.5):** a league
+  in SETTLING settles in order — final standings from the frozen
+  scores → `prizes_for_standings` (§2.8) → RAKE transfer to the
+  house wallet via the sidecar (automatic; it is revenue) → one
+  claim record per prize via `claims.create_claim` (Directive 7:
+  **no prize money moves at settlement**) → champion's trophy →
+  SETTLED. Every step checks for its artifact first, so
+  re-running settlement changes nothing (idempotency is tested).
+  The dispute gate is double-checked inside settlement: a
+  PAUSED_DISPUTE round blocks it, and the admin
+  `resolve_dispute` path (§8.3) lands the league in SETTLING,
+  from where the settle job (`python3 -m app.jobs --run settle`)
+  completes it — no manual DB surgery.
+- **Claim execution (§3.5 step 3):** the winner fetches their
+  claim + canonical message (`GET /api/claims/<id>`, own-wallet
+  session only), signs off-chain with the Privy embedded wallet
+  (`/static/claim.js`), and `POST /api/claims/<id>/request`
+  verifies the Ed25519 signature, makes the single
+  CLAIMABLE → CLAIM_REQUESTED transition, and the executor
+  (`claims.execute_claim`) instructs the pot sidecar transfer of
+  the **exact** prize — fee from the pot's SOL float, never
+  deducted — then SENT → CONFIRMED by `getSignatureStatuses`
+  polling (the Day-2 pattern). A failed or abandoned signature
+  leaves the claim CLAIMABLE; a SENT claim resumes without a
+  second transfer (the executor adopts an existing PAYOUT row).
+- **Expiry + refunds:** the claim-expiry job flips overdue
+  claims to EXPIRED and writes the UNCLAIMED disclosure (funds
+  stay in the pot — never swept to house); the refund runner
+  auto-cancels LOBBY leagues that miss their draft deadline
+  under 4 players (§3.7) and refunds every verified entry of a
+  CANCELLED league in full, exactly once per entry (§4.4).
+- **Verify completed (§9.5, `app/verify.py`):** the public page
+  re-derives EVERYTHING from stored artifacts — draft hash from
+  picks, every snapshot archive's SHA-256 + prices, round scores
+  from the bracketing snapshots through the §2.2 formula,
+  standings, the prize split from the ledger's own inflows, the
+  ledger reconciliation (PAYOUT ↔ claim txs, UNCLAIMED ↔ EXPIRED
+  claims), and the trophy — each check green/red on the page, as
+  JSON at `/api/leagues/<id>/verify-full`, with the archived raw
+  responses downloadable. One legitimate divergence is modelled
+  exactly: a price adopted by an §8.3 dispute resolution must
+  equal the archive's stored cross-check figure. Tamper tests
+  (frozen score, snapshot price, claim amount) turn the fed
+  checks red.
+- **END-TO-END PROOF on devnet** (`scripts/day6_proof.py`,
+  league `lg-e1a8a205`, DEMO_MODE, 4 personas × 5 USDC):
+  entries paid from the personas' own wallets with memo +
+  reference key and recorded only on the poller's on-chain
+  verification (entry txs `3tcKkfE9…`, `4Prv6tqt…`, `3CJMyn3Z…`,
+  `2vWrPDzi…`); draft locked, memo tx
+  `4rrc3LNWNuMhy9SLoxKUYJzRQ8HYRGuir7soeyDEuFzDMmJWYB5uWKrG5dmtcf7n7Zz5pv1iAtTzRJs4zDAJEwYj`,
+  draft hash `9e480185ce0bed144e…`. **Stellar disputed at all
+  four round closes** (daily history figure vs the price at T —
+  the known §5.3 behaviour) and was admin-resolved via the
+  cross-check path each time; the season then settled. Pot
+  20 USDC → rake 2.0 USDC to the house (tx
+  `5ajjY8aZQjkpZnTz92tHJPVyrenwYNbhGLPjVwmnG2y1noCm6A22CocTgBJahxgFtVS2NuEQuqjWf8oeFR6jYWs8`),
+  house balance delta exactly +2,000,000. 1st place (persona 2)
+  claimed 10.8 USDC — signed with its own key, paid by tx
+  `342BV868fH4dQD7DoPAH4A8ybgTr6gVcrmU1mTydmpeAAD24XKpXGBemVm6sCZZuKX1ih3m6g7PGfFUHRBgjDPCR`,
+  wallet delta exactly +10,800,000 (fee not deducted); 3rd
+  claimed 1.8 USDC (tx `3czaZAAR…`). 2nd place (5.4 USDC) was
+  left unclaimed and force-expired in a test run of the expiry
+  job → EXPIRED + UNCLAIMED disclosure row; the money remains in
+  the pot. Trophy: Bubblegum cNFT asset
+  `ChyrjjjvYotV3at89dmfYyabHsqdJrDaEg9ASyFiuCyd`, mint tx
+  `5HnfWFNHZk4xkYK81cTsx1WBBbqQDRQL6ZPeic6XxXtpLzhxAN6JNE1TAJ9JHqDnKxryLkyKamK3NXDrM6DDj4en`.
+  Final reconciliation to the unit: pot wallet USDC
+  991,400,000 == pre-proof balance − funding + entries − rake −
+  both payouts; the league ledger reads inflows 20,000,000 −
+  outflows 14,600,000 = balance 5,400,000 == the unclaimed prize
+  still in the pot. Verify on the settled league: **all 7 checks
+  green**.
+- **Tests:** 160 green (142 pre-Day-6 + 18 new): settlement
+  amounts/rake/trophy, settlement idempotency, dispute-gated
+  settlement + resolve-then-settle, claim execution exactly-once
+  through the full path with the real Ed25519 vector (replay +
+  re-execution + SENT resume), expiry disclosure written once,
+  refund exactly-once + deadline auto-cancel, and the Verify
+  green/tamper matrix.
+
 ### Day 5 (Dec 5) — snapshot ladder, live scoring, round lifecycle
 
 - **The §5.3 ladder is the price source now.** Draft lock and
