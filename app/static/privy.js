@@ -10,12 +10,35 @@
  * wallet signs the bind message, and /api/auth/bind stores the
  * binding only when the Ed25519 signature verifies.
  *
- * SDK surface used (verified against @privy-io/js-sdk-core 0.82.0):
+ * SDK surface used (verified against the @privy-io/js-sdk-core
+ * 0.82.0 package itself — dist types + bundled source — and
+ * Privy's vanilla-JS guide, docs.privy.io/recipes/core-js):
  *   new Privy({appId, storage: new LocalStorage()})
+ *   privy.initialize() — must complete before any other call
+ *   Secure context (guide §3): the host page MUST mount a hidden
+ *     iframe at privy.embeddedWallet.getURLAsync(), pass a message
+ *     poster via privy.setMessagePoster(poster), and forward the
+ *     iframe's window 'message' events to
+ *     privy.embeddedWallet.onMessage(data). The SDK creates its
+ *     embedded-wallet proxy ONLY from that poster; without it every
+ *     proxy-backed call throws "Embedded wallet proxy not
+ *     initialized" — including TEE-wallet signing, which routes
+ *     through embeddedWallet.signWithUserSigner.
  *   privy.auth.email.sendCode(email) / .loginWithCode(email, code)
+ *     — both resolve to an AuthenticatedUser ({user, token, ...});
+ *     the User is on `.user`, never the top-level object.
  *   privy.auth.oauth.generateURL('google', redirectURI)
  *   privy.auth.oauth.loginWithCode(code, state, 'google')
- *   privy.embeddedWallet.createSolanaWallet()
+ *   privy.user.get() → {user} — the authoritative, server-refreshed
+ *     user; use it instead of trusting login/creation payloads.
+ *   privy.embeddedWallet.createSolanaWallet() →
+ *     {user: AuthenticatedUser, wallet: LinkedAccountSolanaEmbeddedWallet}
+ *     — the created wallet is returned directly on `.wallet`.
+ *   privy.embeddedWallet.getSolanaProvider(account, entropyId,
+ *     entropyIdVerifier) — the entropy pair is required; the SDK's
+ *     getEntropyDetailsFromUser(user) derives it (for a Solana
+ *     account: entropyId = the wallet address, verifier =
+ *     'solana-address-verifier').
  *   privy.getAccessToken(), privy.auth.logout()
  */
 
@@ -25,25 +48,97 @@ const $ = (id) => document.getElementById(id);
 const status = (msg) => { $("auth-status").textContent = msg; };
 
 let privy = null;
+/* Named helpers exported by the SDK module (present in 0.82.0);
+ * captured at load time so the wallet lookups below use the SDK's
+ * own account/entropy logic where available. */
+let sdkHelpers = {};
+
+function solanaAccountOf(user) {
+  if (typeof sdkHelpers.getUserEmbeddedSolanaWallet === "function") {
+    const w = sdkHelpers.getUserEmbeddedSolanaWallet(user);
+    if (w) return w;
+  }
+  const accounts = (user && user.linked_accounts) || [];
+  return accounts.find(
+    (a) => a.type === "wallet" && a.chain_type === "solana" && a.address
+  ) || null;
+}
 
 function solanaWalletOf(user) {
-  const accounts = (user && user.linked_accounts) || [];
-  const w = accounts.find(
-    (a) => a.type === "wallet" && a.chain_type === "solana" && a.address
-  );
-  return w ? w.address : null;
+  const account = solanaAccountOf(user);
+  return account ? account.address : null;
+}
+
+async function fetchPrivyUser() {
+  /* The authoritative user, refreshed from Privy's servers —
+   * login and wallet-creation payloads can lag behind the wallet
+   * actually provisioned for the account. */
+  try {
+    const resp = await privy.user.get();
+    return (resp && resp.user) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function initEmbeddedWalletProxy() {
+  /* Guide §3 "Connect to the secure context": mount the hidden
+   * embedded-wallet iframe and wire bidirectional message passing.
+   * Until a poster is set, the SDK has no proxy and every embedded
+   * wallet operation fails with "Embedded wallet proxy not
+   * initialized". */
+  const iframe = document.createElement("iframe");
+  iframe.id = "privy-embedded-wallet-iframe";
+  const url = typeof privy.embeddedWallet.getURLAsync === "function"
+    ? await privy.embeddedWallet.getURLAsync()
+    : privy.embeddedWallet.getURL();
+  iframe.src = url;
+  iframe.style.display = "none";
+  document.body.appendChild(iframe);
+  const poster = {
+    postMessage: (message, targetOrigin) => {
+      if (iframe.contentWindow) {
+        iframe.contentWindow.postMessage(message, targetOrigin);
+      }
+    },
+    reload: () => { iframe.src = url; },
+  };
+  privy.setMessagePoster(poster);
+  window.addEventListener("message", (e) => {
+    if (e.source !== iframe.contentWindow) return;
+    let data = e.data;
+    if (typeof data === "string") {
+      try { data = JSON.parse(data); } catch { return; }
+    }
+    try { privy.embeddedWallet.onMessage(data); } catch { /* not ours */ }
+  });
+}
+
+async function solanaProviderFor(user, account) {
+  let entropyId = account.address;
+  let entropyIdVerifier = "solana-address-verifier";
+  if (typeof sdkHelpers.getEntropyDetailsFromUser === "function" && user) {
+    const det = sdkHelpers.getEntropyDetailsFromUser(user, account);
+    if (det && det.entropyId === account.address && det.entropyIdVerifier) {
+      entropyId = det.entropyId;
+      entropyIdVerifier = det.entropyIdVerifier;
+    }
+  }
+  return privy.embeddedWallet.getSolanaProvider(
+    account, entropyId, entropyIdVerifier);
 }
 
 async function signBindMessage(user, message) {
   /* Sign with the embedded Solana wallet (same provider pattern
    * as claim.js): the server only binds a wallet whose key
    * produced this signature — an address alone proves nothing. */
-  const accounts = (user && user.linked_accounts) || [];
-  const account = accounts.find(
-    (a) => a.type === "wallet" && a.chain_type === "solana" && a.address
-  );
+  let account = solanaAccountOf(user);
+  if (!account) {
+    const fresh = await fetchPrivyUser();
+    if (fresh) { user = fresh; account = solanaAccountOf(user); }
+  }
   if (!account) throw new Error("no embedded Solana wallet to sign with");
-  const provider = await privy.embeddedWallet.getSolanaProvider(account);
+  const provider = await solanaProviderFor(user, account);
   const messageB64 = btoa(
     String.fromCharCode(...new TextEncoder().encode(message)));
   const resp = await provider.request({
@@ -83,10 +178,35 @@ async function bindWallet(user, wallet) {
 async function establishSession(user) {
   let wallet = solanaWalletOf(user);
   if (!wallet) {
+    /* The login payload can predate the wallet provisioned for
+     * the account (create-on-login) — re-read the authoritative
+     * user before concluding there is no wallet. */
+    const fresh = await fetchPrivyUser();
+    if (fresh) {
+      user = fresh;
+      wallet = solanaWalletOf(user);
+    }
+  }
+  if (!wallet) {
     status("Creating your embedded Solana wallet…");
     const created = await privy.embeddedWallet.createSolanaWallet();
-    user = (created && created.user) || user;
-    wallet = solanaWalletOf(user);
+    /* 0.82.0 resolves to {user: AuthenticatedUser, wallet}: the
+     * created wallet is on `.wallet` directly, and `.user` is a
+     * session object whose own `.user` is the User — neither is
+     * the User itself, so searching `.user.linked_accounts` finds
+     * nothing. Prefer the returned wallet, then re-read the
+     * authoritative user for the binding step. */
+    if (created && created.wallet && created.wallet.address) {
+      wallet = created.wallet.address;
+    }
+    const fresh = await fetchPrivyUser();
+    if (fresh) {
+      user = fresh;
+      wallet = wallet || solanaWalletOf(user);
+    } else if (created && created.user && created.user.user) {
+      user = created.user.user;
+      wallet = wallet || solanaWalletOf(user);
+    }
   }
   if (!wallet) throw new Error("no Solana wallet on the Privy user");
   const token = await privy.getAccessToken();
@@ -159,14 +279,28 @@ async function init() {
   }
   let Privy, LocalStorage;
   try {
-    ({ default: Privy, LocalStorage } = await import(SDK_URL));
+    const mod = await import(SDK_URL);
+    ({ default: Privy, LocalStorage } = mod);
+    sdkHelpers = {
+      getUserEmbeddedSolanaWallet: mod.getUserEmbeddedSolanaWallet,
+      getEntropyDetailsFromUser: mod.getEntropyDetailsFromUser,
+    };
   } catch (e) {
     status("Sign-in library failed to load (network needed for Privy).");
     return;
   }
   privy = new Privy({ appId: cfg.privy_app_id, storage: new LocalStorage() });
-  if (typeof privy.initialize === "function") {
-    try { await privy.initialize(); } catch { /* first call will surface errors */ }
+  try {
+    await privy.initialize();
+  } catch (e) {
+    status(`Sign-in unavailable: ${e.message || e}`);
+    return;
+  }
+  try {
+    await initEmbeddedWalletProxy();
+  } catch (e) {
+    status(`Wallet setup failed: ${e.message || e}`);
+    return;
   }
 
   $("email-form").addEventListener("submit", async (ev) => {
