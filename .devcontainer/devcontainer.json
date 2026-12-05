@@ -1,0 +1,1 @@
+{"forwardPorts":[8080],"image":"mcr.microsoft.com/devcontainers/universal:2","name":"Fantasy Bags","portsAttributes":{"8080":{"label":"Fantasy Bags app","onAutoForward":"notify"}},"postStartCommand":"bash scripts/codespace_start.sh"}

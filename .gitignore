@@ -5,3 +5,8 @@ data/
 node_modules/
 __pycache__/
 *.pyc
+# Codespaces deployment kit: generated wallets/secrets + runtime state
+.codespace-secrets/
+.codespace-run/
+*.pid
+*.log
