@@ -28,7 +28,7 @@ import re
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import auth, cg_client, claims, draft, leagues, ledger, lifecycle
 from . import divisions, duels, transfers
@@ -191,6 +191,37 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
         return league
 
+    def _serve_file(self, base: Path, name: str, content_type=None):
+        """Serve the file `name` from directory `base`, else 404.
+
+        `name` is URL-decoded and backslashes are normalised, then
+        the candidate path is resolved and must stay inside `base`.
+        A plain substring check for ".." is NOT sufficient: an
+        absolute remainder ("/static//etc/passwd") makes Path
+        joining discard `base` entirely. Resolution + containment
+        rejects absolute remainders, ".." segments, encoded
+        traversals and symlink escapes alike.
+        """
+        decoded = unquote(name).replace("\\", "/")
+        try:
+            root = base.resolve()
+            candidate = (root / decoded).resolve()
+        except (OSError, RuntimeError):
+            self.send_error(404)
+            return
+        if not candidate.is_relative_to(root) or not candidate.is_file():
+            self.send_error(404)
+            return
+        body = candidate.read_bytes()
+        if content_type is None:
+            content_type = CONTENT_TYPES.get(candidate.suffix,
+                                             "text/plain")
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     # -- routes -------------------------------------------------------
     def do_GET(self):
         if self.path == "/healthz":
@@ -273,21 +304,14 @@ class Handler(BaseHTTPRequestHandler):
         elif re.fullmatch(r"/league/[\w-]+/verify/archive/[\w.\-]+",
                           self.path):
             league_id = self.path.split("/")[2]
-            filename = self.path.split("/")[4]
+            filename = self.path.split("/")[5]
             if self._league_or_404(league_id) is None:
                 return
             from . import db as dbmod
-            archive = (dbmod.db_path().parent / "snapshots" / league_id
-                       / filename)
-            if archive.is_file() and ".." not in filename:
-                body = archive.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            else:
-                self.send_error(404)
+            archive_dir = (dbmod.db_path().parent / "snapshots"
+                           / league_id)
+            self._serve_file(archive_dir, filename,
+                             content_type="application/json")
         elif re.fullmatch(r"/api/leagues/[\w-]+/verify-full", self.path):
             league_id = self.path.split("/")[3]
             if self._league_or_404(league_id) is None:
@@ -435,18 +459,8 @@ class Handler(BaseHTTPRequestHandler):
                 league_id, limit=200) if panel.get("open") else []
             self._json(200, panel)
         elif self.path.startswith("/static/"):
-            name = self.path[len("/static/"):]
-            f = STATIC_DIR / name
-            if f.is_file() and ".." not in name:
-                body = f.read_bytes()
-                ctype = CONTENT_TYPES.get(f.suffix, "text/plain")
-                self.send_response(200)
-                self.send_header("Content-Type", ctype)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            else:
-                self.send_error(404)
+            self._serve_file(STATIC_DIR,
+                             self.path[len("/static/"):])
         elif self.path == "/" or self.path == "":
             body = HOME_HTML.encode()
             self.send_response(200)
