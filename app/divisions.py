@@ -31,6 +31,7 @@ pot settled with its own season (§2.4).
 import time
 
 from . import db as dbmod
+from . import feed
 from . import leagues as leagues_mod
 from . import lifecycle
 
@@ -167,8 +168,9 @@ def apply_season_moves(season_group, db_path=None, now=None):
     now = int(time.time()) if now is None else int(now)
     moves = compute_moves(season_group, db_path=db_path)
     conn = dbmod.connect(db_path)
+    fresh = []
     for move in moves:
-        conn.execute(
+        cur = conn.execute(
             "INSERT OR IGNORE INTO division_moves(season_group,"
             " league_id, wallet, from_division, to_division,"
             " direction, after_round, basis, created_at)"
@@ -176,7 +178,28 @@ def apply_season_moves(season_group, db_path=None, now=None):
             (season_group, move["league_id"], move["wallet"],
              move["from_division"], move["to_division"],
              move["direction"], move["basis"], now))
+        if cur.rowcount == 1:
+            fresh.append(move)
     conn.commit()
+    # The feed (§9.4, Day 8): a promotion or relegation is a
+    # system event on the league the player played in — posted
+    # only for moves this application actually recorded, so an
+    # idempotent re-run stays silent.
+    for move in fresh:
+        name = feed.display_name(move["wallet"], db_path=db_path)
+        if move["direction"] == "PROMOTED":
+            body = (f"{name} is promoted to {move['to_division']}"
+                    f" for next season — a top-{MOVE_COUNT} finish"
+                    f" in {move['from_division']}.")
+            event = "promoted"
+        else:
+            body = (f"{name} is relegated to {move['to_division']}"
+                    f" for next season — a bottom-{MOVE_COUNT}"
+                    f" finish in {move['from_division']}.")
+            event = "relegated"
+        feed.post_system_quiet(move["league_id"], event, body,
+                               wallet=move["wallet"], db_path=db_path,
+                               now=now)
     return list_moves(season_group, db_path=db_path)
 
 
@@ -231,5 +254,92 @@ def manual_swap(season_group, wallet, to_division, db_path=None,
         (season_group, league_id, wallet, current[wallet], to_division,
          direction, "admin manual swap (§8.3)", now))
     conn.commit()
+    feed.post_system_quiet(
+        league_id,
+        "promoted" if direction == "PROMOTED" else "relegated",
+        f"{feed.display_name(wallet, db_path=db_path)} was moved to"
+        f" {to_division} for next season by the house (admin manual"
+        " swap, §8.3).",
+        wallet=wallet, db_path=db_path, now=now)
     return next(m for m in list_moves(season_group, db_path=db_path)
                 if m["wallet"] == wallet)
+
+
+# --- prestige: the public division record (Day 8) ---------------------------
+#
+# Divisions are PRESTIGE-ONLY (user decision, 2026-12-05): moving
+# between divisions changes a player's standing, never their
+# money — no stake bands, no rake-funded bonuses, entry amounts
+# stay whatever each league's creator sets. What promotion and
+# relegation DO carry is a permanent public record: the badge
+# beside the player's name, this season-by-season history, and a
+# champion's trophy minted per division. The two functions below
+# are that record's read side.
+
+def player_division_history(wallet, db_path=None):
+    """One entry per season group the player has played in,
+    oldest first: the division they played, where they finished
+    (once the league is SETTLED), whether they took that
+    division's championship trophy, and the move the season
+    produced for them (promoted / relegated / stayed)."""
+    conn = dbmod.connect(db_path)
+    rows = conn.execute(
+        "SELECT l.* FROM leagues l JOIN league_players p"
+        " ON p.league_id = l.id WHERE p.wallet=? AND"
+        " l.season_group IS NOT NULL AND l.kind='league'"
+        " ORDER BY l.created_at", (wallet,)).fetchall()
+    history = []
+    for row in rows:
+        league = dict(row)
+        entry = {
+            "season_group": league["season_group"],
+            "league_id": league["id"],
+            "league_name": league["name"],
+            "division": league.get("division"),
+            "state": league["state"],
+            "place": None,
+            "total_pct": None,
+            "champion": False,
+            "move": None,
+        }
+        if league["state"] == "SETTLED":
+            final = lifecycle.final_standings(league["id"],
+                                              db_path=db_path)
+            entry["total_pct"] = final["totals"].get(wallet)
+            place = 1
+            for group in final["groups"]:
+                if wallet in group:
+                    entry["place"] = place
+                    break
+                place += len(group)
+            trophy = conn.execute(
+                "SELECT winner_wallet FROM trophies WHERE league_id=?",
+                (league["id"],)).fetchone()
+            entry["champion"] = bool(
+                trophy and trophy["winner_wallet"] == wallet)
+        move = conn.execute(
+            "SELECT * FROM division_moves WHERE season_group=?"
+            " AND league_id=? AND wallet=?",
+            (league["season_group"], league["id"], wallet)).fetchone()
+        if move:
+            entry["move"] = dict(move)
+        history.append(entry)
+    return history
+
+
+def player_current_division(wallet, db_path=None):
+    """The division the player plays in next, per the public
+    record: their most recent group's division, adjusted by any
+    recorded move out of it. None when the player has never
+    played in a season group."""
+    history = player_division_history(wallet, db_path=db_path)
+    if not history:
+        return None
+    latest = history[-1]
+    if latest["move"]:
+        return {"division": latest["move"]["to_division"],
+                "season_group": latest["season_group"],
+                "next_season": True}
+    return {"division": latest["division"],
+            "season_group": latest["season_group"],
+            "next_season": False}

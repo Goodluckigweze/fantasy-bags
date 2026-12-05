@@ -21,7 +21,7 @@ import time
 from decimal import Decimal
 
 from . import db as dbmod
-from . import ledger, solana_client
+from . import feed, ledger, solana_client
 
 RULES_VERSION = "1.0"
 MIN_ENTRY_USD = Decimal("1")          # Directive 8 floor
@@ -134,6 +134,19 @@ def create_league(creator_wallet, name, entry_amount=None, entry_asset="NONE",
             "created_at")),
     )
     conn.commit()
+    creator = feed.display_name(creator_wallet, db_path=db_path)
+    if entry_asset == "NONE":
+        body = f"{creator} created this free league."
+    else:
+        body = (f"{creator} created this league — entry "
+                f"{ledger.format_amount(entry_base, entry_asset)}"
+                f" {entry_asset}.")
+    if division:
+        body += f" It plays in {division}" \
+                + (f" of {season_group}." if season_group else ".")
+    feed.post_system_quiet(league["id"], "league_created", body,
+                           wallet=creator_wallet, db_path=db_path,
+                           now=now)
     return league
 
 
@@ -221,6 +234,11 @@ def join_free(league_id, wallet, invite_code=None, db_path=None, now=None):
     except Exception:
         conn.rollback()
         raise
+    feed.post_system_quiet(
+        league_id, "player_joined",
+        f"{feed.display_name(wallet, db_path=db_path)} joined"
+        f" — seat {seat}.",
+        wallet=wallet, db_path=db_path, now=now)
     _maybe_start_draft(league_id, db_path=db_path, now=now)
     return {"league_id": league_id, "wallet": wallet, "seat": seat}
 
@@ -292,6 +310,16 @@ def record_paid_entry(league_id, wallet, tx_sig, amount_base, db_path=None,
     except Exception:
         conn.rollback()
         raise
+    name = feed.display_name(wallet, db_path=db_path)
+    if league.get("kind") == "duel" and seat == 2:
+        body = (f"{name} accepted the duel — both stakes are in"
+                " and the draft can start.")
+    elif league.get("kind") == "duel":
+        body = f"{name} staked and is waiting for an opponent."
+    else:
+        body = f"{name} joined — seat {seat} (entry verified on chain)."
+    feed.post_system_quiet(league_id, "player_joined", body,
+                           wallet=wallet, db_path=db_path, now=now)
     _maybe_start_draft(league_id, db_path=db_path, now=now)
     return {"league_id": league_id, "wallet": wallet, "seat": seat,
             "tx_sig": tx_sig}

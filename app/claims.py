@@ -33,6 +33,7 @@ import os
 import time
 
 from . import db as dbmod
+from . import feed
 from . import ledger as ledger_mod
 from . import solana_client
 
@@ -306,6 +307,17 @@ def mark_confirmed(claim_id, db_path=None):
         (claim["league_id"], claim["wallet"]),
     )
     conn.commit()
+    # The feed (§9.4, Day 8): the prize landing is a system event.
+    # mark_confirmed is the single CONFIRMED funnel (executor and
+    # confirmation sweep alike), and its state guard means this
+    # runs exactly once per claim.
+    feed.post_system_quiet(
+        claim["league_id"], "claim_paid",
+        f"{feed.display_name(claim['wallet'], db_path=db_path)}"
+        f" claimed their prize of"
+        f" {ledger_mod.format_amount(claim['amount'], claim['asset'])}"
+        f" {claim['asset']} — paid to their wallet.",
+        wallet=claim["wallet"], db_path=db_path, once=True)
     return get_claim(claim_id, db_path=db_path)
 
 
@@ -543,4 +555,14 @@ def expire_claims(db_path=None, now=None):
         )
         expired.append(claim)
     conn.commit()
+    for claim in expired:
+        feed.post_system_quiet(
+            claim["league_id"], "claim_expired",
+            f"{feed.display_name(claim['wallet'], db_path=db_path)}"
+            f" did not claim their prize of"
+            f" {ledger_mod.format_amount(claim['amount'], claim['asset'])}"
+            f" {claim['asset']} inside the 30-day window. It stays in"
+            " the pot wallet and is disclosed as UNCLAIMED on the"
+            " public ledger.",
+            wallet=claim["wallet"], db_path=db_path, now=now)
     return expired

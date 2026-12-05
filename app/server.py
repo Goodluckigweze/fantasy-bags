@@ -41,7 +41,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import auth, cg_client, claims, draft, leagues, ledger, lifecycle
-from . import divisions, duels, transfers
+from . import divisions, duels, feed, profiles, transfers
 from . import verify as verify_mod
 from .pages import render
 
@@ -185,6 +185,8 @@ HOME_HTML = """<!DOCTYPE html>
     <div id="auth-signed-in" hidden>
       <p>Signed in as <strong id="me-name"></strong></p>
       <p class="fineprint">Wallet: <code id="me-wallet"></code></p>
+      <p><a id="me-profile" href="#" hidden>Your profile — record,
+      trophies, division history, prizes waiting</a></p>
       <button id="signout-btn" type="button">Sign out</button>
     </div>
   </section>
@@ -355,8 +357,9 @@ class Handler(BaseHTTPRequestHandler):
                        for lg in all_leagues}
             accounts = {lg["id"]: ledger.pot_accounting(lg["id"])
                         for lg in all_leagues}
-            self._html(200, render.leagues_page(all_leagues, players,
-                                                accounts, user))
+            self._html(200, render.leagues_page(
+                all_leagues, players, accounts, user,
+                events=feed.recent_events()))
         elif self.path == "/leagues/new":
             self._html(200, render.create_league_page(self._session_user()))
         elif self.path == "/duels":
@@ -540,7 +543,8 @@ class Handler(BaseHTTPRequestHandler):
                 season=season, demo=draft.demo_mode(),
                 claims_list=claims.list_claims(league_id=league_id),
                 transfer=transfer_ctx, swap_assets=swap_assets,
-                group_table=group_table))
+                group_table=group_table,
+                feed_messages=feed.list_messages(league_id)))
         elif re.fullmatch(r"/api/leagues/[\w-]+/ledger", self.path):
             league_id = self.path.split("/")[3]
             if self._league_or_404(league_id) is None:
@@ -550,6 +554,20 @@ class Handler(BaseHTTPRequestHandler):
                 "accounting": ledger.pot_accounting(league_id),
                 "claims": claims.list_claims(league_id=league_id),
             })
+        elif re.fullmatch(r"/api/leagues/[\w-]+/feed", self.path):
+            league_id = self.path.split("/")[3]
+            if self._league_or_404(league_id) is None:
+                return
+            self._json(200, {
+                "messages": feed.list_messages(league_id)})
+        elif re.fullmatch(r"/players/[\w-]+", self.path):
+            wallet = self.path.split("/")[2]
+            profile = profiles.player_profile(wallet)
+            if profile is None:
+                self.send_error(404)
+                return
+            self._html(200, render.player_page(
+                profile, self._session_user()))
         elif re.fullmatch(r"/api/leagues/[\w-]+/standings", self.path):
             league_id = self.path.split("/")[3]
             if self._league_or_404(league_id) is None:
@@ -707,6 +725,26 @@ class Handler(BaseHTTPRequestHandler):
                              " please try again"})
                 return
             self._json(201, {"league": league})
+        elif re.fullmatch(r"/api/leagues/[\w-]+/feed", self.path):
+            user = self._session_user()
+            if not user or not user.get("wallet"):
+                self._json(401, {"error": "sign in first"})
+                return
+            league_id = self.path.split("/")[3]
+            if leagues.get_league(league_id) is None:
+                self._json(404, {"error": "league not found"})
+                return
+            data = self._read_json_body()
+            try:
+                message = feed.post_message(
+                    league_id, user["wallet"], data.get("body") or "")
+            except feed.RateLimitError as e:
+                self._json(429, {"error": str(e)})
+                return
+            except feed.FeedError as e:
+                self._json(400, {"error": str(e)})
+                return
+            self._json(201, {"message": message})
         elif re.fullmatch(r"/api/leagues/[\w-]+/join", self.path):
             user = self._session_user()
             if not user or not user.get("wallet"):

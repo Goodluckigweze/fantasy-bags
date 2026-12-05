@@ -31,6 +31,7 @@ import time
 
 from . import db as dbmod
 from . import draft as draft_mod
+from . import feed
 from . import leagues as leagues_mod
 from . import scoring, snapshots
 from .cg_client import CGError, TTL_LIVE_PRICE
@@ -297,6 +298,23 @@ def _finish_close(league, round_no, snap, db_path=None, now=None):
                      now=now,
                      note=f"close snapshot {snap['raw_hash'][:12]}…"
                      if snap else "scores frozen")
+    # The feed (§9.4, Day 8): a round closing is a system event,
+    # written from the frozen numbers themselves.
+    totals = cumulative_scores(league_id, db_path=db_path,
+                               upto_round=round_no)
+    if totals:
+        leader = max(totals, key=lambda w: totals[w])
+        lead = (f"{feed.display_name(leader, db_path=db_path)} leads"
+                f" at {totals[leader]:+.2f}%")
+        if round_no >= rounds_total(league):
+            body = (f"Round {round_no} is final — the season is over."
+                    f" {lead} on the frozen table.")
+        elif league.get("kind") == "duel":
+            body = f"The duel round is final. {lead}."
+        else:
+            body = f"Round {round_no} is final. {lead}."
+        feed.post_system_quiet(league_id, "round_closed", body,
+                               wallet=leader, db_path=db_path, now=now)
     total = rounds_total(league)
     result = {"league_id": league_id, "round_no": round_no,
               "status": "closed", "snapshot": snap,
@@ -743,6 +761,8 @@ def standings_payload(league_id, client=None, db_path=None, now=None):
         })
     payload = {
         "league_id": league_id, "state": league["state"],
+        "division": league.get("division"),
+        "season_group": league.get("season_group"),
         "demo_mode": draft_mod.demo_mode(),
         "rounds_total": rounds_total(league) if league.get("lock_time")
         else SEASON_ROUNDS,

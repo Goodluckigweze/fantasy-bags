@@ -41,6 +41,7 @@ import time
 from pathlib import Path
 
 from . import db as dbmod
+from . import feed
 from . import leagues as leagues_mod
 from . import solana_client
 
@@ -706,6 +707,12 @@ def finalize_and_lock(league_id, db_path=None, now=None, sidecar=None,
     except Exception:
         conn.rollback()
         raise
+    feed.post_system_quiet(
+        league_id, "draft_locked",
+        "The draft is locked — every pick is hashed and the hash is"
+        " committed in a Solana transaction. No pick can change now;"
+        " the season is under way.",
+        db_path=db_path, now=now, once=True)
     return {"league_id": league_id, "doc_hash": doc_hash,
             "memo_tx_sig": signature, "memo_text": memo_text,
             "locked_at": now}

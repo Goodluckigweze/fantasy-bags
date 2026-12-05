@@ -249,14 +249,38 @@ CREATE TABLE IF NOT EXISTS live_scores (
 );
 -- trophies (§6.3, §8.1): one trophy per league, minted at
 -- settlement (Day 6); the Day-4 gate proves the mint path.
+-- Day 8 (prestige pack): division records the division the
+-- championship was won in — a champion's trophy is minted PER
+-- DIVISION, and the division is part of the trophy's identity.
 CREATE TABLE IF NOT EXISTS trophies (
     league_id TEXT PRIMARY KEY,
     winner_wallet TEXT NOT NULL,
     mint_tx_sig TEXT,
     asset_id TEXT,
     standard TEXT,
+    division TEXT,
     created_at INTEGER NOT NULL
 );
+-- Day 8 (§8.1, §9.4): the league feed — trash-talk posts by the
+-- league's players (kind='user') and system events written by
+-- the game itself at real state transitions (kind='system',
+-- event = the transition key: league_created, player_joined,
+-- draft_locked, round_closed, season_settled, trophy_minted,
+-- claim_paid, claim_expired, swap_made, lead_change,
+-- promoted, relegated, duel_settled). System rows are written
+-- by app/feed.py at the moment the transition happens — the
+-- feed is a log of real events, never back-filled or invented.
+CREATE TABLE IF NOT EXISTS messages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    league_id TEXT NOT NULL,
+    wallet TEXT,
+    kind TEXT NOT NULL DEFAULT 'user',
+    event TEXT,
+    body TEXT NOT NULL,
+    created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_messages_league
+    ON messages (league_id, id);
 -- Day 7 (§2.5, §8.1): transfer-window swaps. A swap is a
 -- first-class post-lock event with its own record — it never
 -- edits the locked draft; the picks rows it closes/opens carry
@@ -338,6 +362,12 @@ def _migrate(conn):
     if league_cols and "duration_days" not in league_cols:
         conn.execute(
             "ALTER TABLE leagues ADD COLUMN duration_days INTEGER")
+    # Day 8: trophies.division (prestige pack — the champion's
+    # trophy is minted per division; pre-Day-8 rows keep NULL).
+    trophy_cols = {r["name"] for r in conn.execute(
+        "PRAGMA table_info(trophies)").fetchall()}
+    if trophy_cols and "division" not in trophy_cols:
+        conn.execute("ALTER TABLE trophies ADD COLUMN division TEXT")
     # Lane-1 audit fix (record-before-send pot outflows): every
     # outflow ledger row carries a unique reference that is also
     # written on chain as the transfer memo, so a sent-but-unrecorded

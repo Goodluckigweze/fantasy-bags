@@ -45,6 +45,7 @@ import time
 
 from . import db as dbmod
 from . import draft as draft_mod
+from . import feed
 from . import leagues as leagues_mod
 from . import lifecycle, snapshots
 
@@ -249,6 +250,23 @@ def make_swap(league_id, wallet, out_asset_key, in_asset_key,
             (league_id, WINDOW_FROM_ROUND, in_asset_key)).fetchone()
     swap = next(s for s in list_swaps(league_id, db_path=db_path)
                 if s["id"] == swap_id)
+    # §2.5: every swap is written to the league feed.
+    symbols = {}
+    conn = dbmod.connect(db_path)
+    for key in (out_asset_key, in_asset_key):
+        row = conn.execute(
+            "SELECT symbol FROM assets WHERE asset_key=?",
+            (key,)).fetchone()
+        symbols[key] = (row["symbol"] if row and row["symbol"]
+                        else key)
+    body = (f"{feed.display_name(wallet, db_path=db_path)} swapped"
+            f" {symbols[out_asset_key]} for {symbols[in_asset_key]}"
+            " in the transfer window.")
+    if swap.get("was_captain"):
+        body += (" The swapped-out pick was their captain — the"
+                 " replacement plays at single weight.")
+    feed.post_system_quiet(league_id, "swap_made", body,
+                           wallet=wallet, db_path=db_path, now=now)
     swap["boundary_priced"] = priced is not None
     swap["swaps_remaining"] = swaps_remaining(league_id, wallet,
                                               db_path=db_path)

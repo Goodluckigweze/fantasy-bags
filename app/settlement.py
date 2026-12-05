@@ -43,6 +43,7 @@ import time
 
 from . import claims as claims_mod
 from . import db as dbmod
+from . import feed
 from . import leagues as leagues_mod
 from . import ledger, lifecycle, scoring, solana_client
 
@@ -179,35 +180,64 @@ def settle_league(league_id, sidecar=None, db_path=None, now=None,
             season = "%s → %s" % (
                 time.strftime("%Y-%m-%d", time.gmtime(lock_time)),
                 time.strftime("%Y-%m-%d", time.gmtime(now)))
+            # Prestige pack (Day 8): the champion's trophy is
+            # minted PER DIVISION — a division league's trophy
+            # carries the division in its name, its attributes
+            # and the trophies row, so the championship is
+            # permanently recorded as a Division championship.
+            division = league.get("division")
+            trophy_name = f"Fantasy Bags Champion — {league['name']}"
+            if division:
+                trophy_name += f" ({division})"
+            attributes = [
+                {"trait_type": "league", "value": league["name"]},
+                {"trait_type": "season", "value": season},
+                {"trait_type": "final_score",
+                 "value": f"{standings['totals'].get(champion, 0.0):+.2f}%"},
+                {"trait_type": "players", "value": str(len(players))},
+            ]
+            if division:
+                attributes.append(
+                    {"trait_type": "division", "value": division})
+            if league.get("season_group"):
+                attributes.append(
+                    {"trait_type": "season_group",
+                     "value": league["season_group"]})
             metadata = {
-                "name": f"Fantasy Bags Champion — {league['name']}",
+                "name": trophy_name,
                 "league_name": league["name"],
+                "division": division,
+                "season_group": league.get("season_group"),
                 "season": season,
                 "final_score": f"{standings['totals'].get(champion, 0.0):+.2f}%",
                 "players": len(players),
-                "attributes": [
-                    {"trait_type": "league", "value": league["name"]},
-                    {"trait_type": "season", "value": season},
-                    {"trait_type": "final_score",
-                     "value": f"{standings['totals'].get(champion, 0.0):+.2f}%"},
-                    {"trait_type": "players", "value": str(len(players))},
-                ],
+                "attributes": attributes,
             }
             try:
                 mint = client.mint_trophy(champion, metadata)
                 conn.execute(
                     "INSERT INTO trophies(league_id, winner_wallet,"
-                    " mint_tx_sig, asset_id, standard, created_at)"
-                    " VALUES (?,?,?,?,?,?)",
+                    " mint_tx_sig, asset_id, standard, division,"
+                    " created_at) VALUES (?,?,?,?,?,?,?)",
                     (league_id, champion, mint.get("signature"),
-                     mint.get("asset_id"), mint.get("standard"), now))
+                     mint.get("asset_id"), mint.get("standard"),
+                     division, now))
                 conn.commit()
                 result["trophy"] = {
                     "league_id": league_id, "winner_wallet": champion,
                     "mint_tx_sig": mint.get("signature"),
                     "asset_id": mint.get("asset_id"),
                     "standard": mint.get("standard"),
+                    "division": division,
                     "created_at": now}
+                feed.post_system_quiet(
+                    league_id, "trophy_minted",
+                    f"Trophy minted: {feed.display_name(champion, db_path=db_path)}"
+                    + (f" is the {division} champion"
+                       if division else " is the champion")
+                    + " — the trophy NFT is in their wallet.",
+                    wallet=champion, db_path=db_path, now=now,
+                    once=True)
             except Exception as e:
                 # The trophy is retried on the next settlement pass;
                 # it never blocks the money (§6.3: the promise is
@@ -221,6 +251,18 @@ def settle_league(league_id, sidecar=None, db_path=None, now=None,
         conn.execute("UPDATE leagues SET state='SETTLED' WHERE id=?",
                      (league_id,))
         conn.commit()
+        # The feed (§9.4, Day 8): the settlement event is written
+        # once, at the transition, from the settled numbers.
+        winners = sorted(prizes.items(), key=lambda kv: kv[1][0])
+        summary = " · ".join(
+            f"{place}. {feed.display_name(w, db_path=db_path)} —"
+            f" {ledger.format_amount(amount, asset)} {asset}"
+            for w, (place, amount) in winners)
+        feed.post_system_quiet(
+            league_id, "season_settled",
+            "Final whistle — the season is settled. Prizes are"
+            " ready for the winners to claim: " + summary + ".",
+            db_path=db_path, now=now)
     result["state"] = "SETTLED"
     return result
 

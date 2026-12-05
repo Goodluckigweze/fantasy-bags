@@ -270,6 +270,11 @@ async function refreshMe() {
     const { user } = await resp.json();
     $("me-name").textContent = user.display_name || user.privy_user_id;
     $("me-wallet").textContent = user.wallet || "—";
+    const profileLink = $("me-profile");
+    if (profileLink && user.wallet) {
+      profileLink.href = `/players/${user.wallet}`;
+      profileLink.hidden = false;
+    }
     $("auth-signed-out").hidden = true;
     $("auth-signed-in").hidden = false;
     status("Signed in.");

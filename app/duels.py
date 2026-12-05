@@ -47,6 +47,7 @@ from decimal import Decimal
 
 from . import claims as claims_mod
 from . import db as dbmod
+from . import feed
 from . import leagues as leagues_mod
 from . import ledger, lifecycle, scoring, solana_client
 from .leagues import LeagueError, MIN_ENTRY_USD
@@ -138,6 +139,13 @@ def create_duel(creator_wallet, stake_amount, stake_asset="USDC",
     except Exception:
         conn.rollback()
         raise
+    feed.post_system_quiet(
+        duel_id, "duel_created",
+        f"{feed.display_name(creator_wallet, db_path=db_path)} opened"
+        f" a duel — stake {ledger.format_amount(stake_base, stake_asset)}"
+        f" {stake_asset}, {int(duration_days)} days. The first player"
+        " to accept plays.",
+        wallet=creator_wallet, db_path=db_path, now=now)
     return get_duel(duel_id, db_path=db_path)
 
 
@@ -299,6 +307,12 @@ def settle_duel(duel_id, sidecar=None, db_path=None, now=None,
                                      now=now)
             _finish(duel_id, "DRAW", None, margin, db_path=db_path,
                     now=now)
+        feed.post_system_quiet(
+            duel_id, "duel_settled",
+            f"Dead heat — the bags finished {margin:.4f} points apart,"
+            " inside the 0.01-point draw line, so both stakes were"
+            " refunded in full. No rake on a draw.",
+            db_path=db_path, now=now)
         result.update({"outcome": "DRAW", "winner": None, "rake": 0,
                        "prize": 0, "refunds": refunds, "claims": []})
         return result
@@ -335,6 +349,13 @@ def settle_duel(duel_id, sidecar=None, db_path=None, now=None,
             raise
     result["claims"] = [claim]
     _finish(duel_id, "WIN", winner, margin, db_path=db_path, now=now)
+    feed.post_system_quiet(
+        duel_id, "duel_settled",
+        f"{feed.display_name(winner, db_path=db_path)} wins the duel"
+        f" by {margin:.2f} points — the prize of"
+        f" {ledger.format_amount(prize, asset)} {asset} is ready"
+        " for the winner to claim.",
+        wallet=winner, db_path=db_path, now=now)
     result["state"] = "SETTLED"
     return result
 

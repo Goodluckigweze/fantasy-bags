@@ -58,10 +58,27 @@ import time
 
 from . import claims as claims_mod
 from . import db as dbmod
-from . import divisions, duels
+from . import divisions, duels, feed
 from . import leagues as leagues_mod
 from . import lifecycle, settlement
 from .cg_client import CoinGeckoClient
+
+
+def _stored_leader(league_id, round_no, db_path=None):
+    """The previous tick's leader for a league+round, from the
+    stored live_scores rows (cumulative score decides, matching
+    the standings sort). None before the first tick."""
+    conn = dbmod.connect(db_path)
+    rows = conn.execute(
+        "SELECT wallet, detail_json FROM live_scores WHERE"
+        " league_id=? AND round_no=?",
+        (league_id, round_no)).fetchall()
+    best = None
+    for r in rows:
+        cum = json.loads(r["detail_json"] or "{}").get("cumulative_pct")
+        if cum is not None and (best is None or cum > best[1]):
+            best = (r["wallet"], cum)
+    return best
 
 
 def live_tick(client, db_path=None, now=None):
@@ -90,14 +107,27 @@ def live_tick(client, db_path=None, now=None):
     for league in live:
         if league["id"] not in per_league:
             continue
+        round_no = per_league[league["id"]][0]
+        previous = _stored_leader(league["id"], round_no,
+                                  db_path=db_path)
         payload = lifecycle.live_scores(league["id"], client,
                                         db_path=db_path, now=now,
                                         prices=prices)
         lifecycle.store_live_scores(payload, db_path=db_path)
+        leader = payload["standings"][0] if payload["standings"] \
+            else None
+        # §8.2: a lead change on the tick is a feed post.
+        if leader and previous and previous[0] != leader["wallet"]:
+            feed.post_system_quiet(
+                league["id"], "lead_change",
+                f"{feed.display_name(leader['wallet'], db_path=db_path)}"
+                f" takes the lead in round {payload['round_no']} at"
+                f" {leader['cumulative_pct']:+.2f}% (provisional —"
+                " the round is still running).",
+                wallet=leader["wallet"], db_path=db_path, now=now)
         ticks.append({"league_id": league["id"],
                       "round_no": payload["round_no"],
-                      "leader": payload["standings"][0]["wallet"]
-                      if payload["standings"] else None})
+                      "leader": leader["wallet"] if leader else None})
     return {"leagues": len(ticks), "ticks": ticks,
             "cg_calls_today": client.calls_today()}
 
