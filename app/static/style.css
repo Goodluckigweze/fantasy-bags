@@ -1,18 +1,82 @@
 /* Fantasy Bags — styles (spec §9; the Day-8 polish pass is the
-   final section of this file). */
+   middle of this file; the Day-9 design pass — theme variables,
+   light theme, hero — is the final section).
+
+   Every colour below reads from a custom property. The dark
+   theme is the default (:root); [data-theme="light"] on <html>
+   swaps the whole palette. The saved choice is applied before
+   first paint by the inline bootstrap in the page <head> and
+   flipped by /static/theme.js. */
+:root {
+  --bg: #0b0f14;
+  --surface: #10161d;
+  --surface-hover: #18222d;
+  --border: #22303f;
+  --border-strong: #2c3e50;
+  --text: #e8eef4;
+  --muted: #b9c7d4;
+  --faint: #8fa3b5;
+  --accent: #9fd356;
+  --accent-ink: #131c08;
+  --btn-bg: #22303f;
+  --input-bg: #0b0f14;
+  --gold: #e3b341;
+  --gold-border: #b58900;
+  --danger: #ff8a80;
+  --danger-border: #b00020;
+  --danger-bg: #2a0f14;
+  --danger-text: #ffb3ab;
+  --down: #ff8a80;
+  --stale-border: #5a6b7a;
+  --badge-bg: #14202e;
+  --badge-border: #3d5a80;
+  --badge-text: #a8c5e0;
+  --shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  --focus: #9fd356;
+}
+[data-theme="light"] {
+  /* A designed light palette, not an inversion: warm off-white
+     page, white cards, near-black ink, and the brand green
+     darkened until it reads on white (≈5.2:1). */
+  --bg: #f5f6f1;
+  --surface: #ffffff;
+  --surface-hover: #eef3e4;
+  --border: #dfe4d8;
+  --border-strong: #bfcbb4;
+  --text: #182230;
+  --muted: #4d5d6e;
+  --faint: #67798a;
+  --accent: #437a10;
+  --accent-ink: #ffffff;
+  --btn-bg: #e9eee0;
+  --input-bg: #ffffff;
+  --gold: #8a6100;
+  --gold-border: #b58900;
+  --danger: #b3261e;
+  --danger-border: #d8a09c;
+  --danger-bg: #fdecea;
+  --danger-text: #8c1d18;
+  --down: #b3261e;
+  --stale-border: #a7b3ba;
+  --badge-bg: #e9f1f9;
+  --badge-border: #b7cfe6;
+  --badge-text: #2c5a8c;
+  --shadow: 0 8px 22px rgba(24, 34, 48, 0.14);
+  --focus: #437a10;
+}
 * { box-sizing: border-box; }
 body {
   margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  background: #0b0f14; color: #e8eef4;
+  background: var(--bg); color: var(--text);
 }
 .wrap { max-width: 720px; margin: 0 auto; padding: 3rem 1.25rem; }
 h1 { font-size: 2.4rem; margin: 0 0 0.5rem; }
-.tagline { font-size: 1.15rem; line-height: 1.5; color: #b9c7d4; }
+.tagline { font-size: 1.15rem; line-height: 1.5; color: var(--muted); }
 .status { margin-top: 2rem; font-weight: 600; }
 .badge {
   display: inline-block; margin-top: 3rem; padding: 0.35rem 0.7rem;
-  border: 1px solid #2c3e50; border-radius: 999px; font-size: 0.85rem;
-  color: #9fd356;
+  border: 1px solid var(--border-strong); border-radius: 999px; font-size: 0.85rem;
+  color: var(--accent);
 }
 @media (max-width: 767px) { h1 { font-size: 1.9rem; } }
 
@@ -20,46 +84,46 @@ h1 { font-size: 2.4rem; margin: 0 0 0.5rem; }
 .wrap.wide { max-width: 1100px; }
 .topbar {
   display: flex; justify-content: space-between; align-items: center;
-  padding: 0.9rem 1.25rem; border-bottom: 1px solid #22303f;
+  padding: 0.9rem 1.25rem; border-bottom: 1px solid var(--border);
 }
-.topbar .brand { font-weight: 700; font-size: 1.15rem; color: #e8eef4; text-decoration: none; }
-.topbar nav a { color: #9fd356; margin-left: 1rem; text-decoration: none; }
-.topbar .who { color: #b9c7d4; }
-a { color: #9fd356; }
+.topbar .brand { font-weight: 700; font-size: 1.15rem; color: var(--text); text-decoration: none; }
+.topbar nav a { color: var(--accent); margin-left: 1rem; text-decoration: none; }
+.topbar .who { color: var(--muted); }
+a { color: var(--accent); }
 .button, button {
-  display: inline-block; background: #22303f; color: #e8eef4;
-  border: 1px solid #2c3e50; border-radius: 8px; padding: 0.5rem 0.9rem;
-  cursor: pointer; text-decoration: none; font-size: 0.95rem;
+  display: inline-block; background: var(--btn-bg); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 8px; padding: 0.5rem 0.9rem;
+  cursor: pointer; text-decoration: none; font-size: 0.95rem; font-family: inherit;
 }
-.meta { color: #b9c7d4; }
+.meta { color: var(--muted); }
 .grid {
   display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem;
   margin-top: 1rem;
 }
 .card {
-  border: 1px solid #22303f; border-radius: 12px; padding: 1rem;
-  background: #10161d;
+  border: 1px solid var(--border); border-radius: 12px; padding: 1rem;
+  background: var(--surface);
 }
 .card h3 { margin-top: 0; }
 .form label { display: block; margin: 0.8rem 0; }
 .form input, .form select {
   display: block; margin-top: 0.3rem; padding: 0.5rem; width: 100%;
-  max-width: 420px; background: #10161d; color: #e8eef4;
-  border: 1px solid #2c3e50; border-radius: 8px;
+  max-width: 420px; background: var(--surface); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 8px;
 }
 .form label.check input { display: inline; width: auto; }
-.fineprint { color: #8fa3b5; font-size: 0.88rem; line-height: 1.45; }
+.fineprint { color: var(--faint); font-size: 0.88rem; line-height: 1.45; }
 .lobby { display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem; }
 .lobby-side {
-  border: 1px solid #22303f; border-radius: 12px; padding: 1rem;
-  background: #10161d; position: sticky; top: 1rem; align-self: start;
+  border: 1px solid var(--border); border-radius: 12px; padding: 1rem;
+  background: var(--surface); position: sticky; top: 1rem; align-self: start;
 }
 .rules li { margin: 0.55rem 0; line-height: 1.5; }
 .seats { list-style: none; padding: 0; }
-.seats li { margin: 0.35rem 0; word-break: break-all; }
+.seats li { margin: 0.35rem 0; }
 table.ledger { width: 100%; border-collapse: collapse; margin-top: 1rem; }
 table.ledger th, table.ledger td {
-  border-bottom: 1px solid #22303f; padding: 0.5rem; text-align: left;
+  border-bottom: 1px solid var(--border); padding: 0.5rem; text-align: left;
   font-size: 0.92rem; vertical-align: top;
 }
 code { word-break: break-all; }
@@ -69,31 +133,31 @@ code { word-break: break-all; }
   align-items: start; margin-top: 1rem;
 }
 .panel {
-  border: 1px solid #22303f; border-radius: 12px; padding: 1rem;
-  background: #10161d;
+  border: 1px solid var(--border); border-radius: 12px; padding: 1rem;
+  background: var(--surface);
 }
 .draft-side { position: sticky; top: 1rem; }
 .clock { font-size: 2rem; font-weight: 700; margin: 0.3rem 0; }
 .demo-label {
   display: inline-block; padding: 0.3rem 0.7rem; border-radius: 999px;
-  border: 1px solid #9fd356; color: #9fd356; font-size: 0.85rem;
+  border: 1px solid var(--accent); color: var(--accent); font-size: 0.85rem;
 }
 .pool-list, .bag-list { list-style: none; padding: 0; margin: 0.6rem 0; }
 .pool-row {
   display: flex; justify-content: space-between; align-items: center;
-  gap: 0.6rem; padding: 0.45rem 0; border-bottom: 1px solid #22303f;
+  gap: 0.6rem; padding: 0.45rem 0; border-bottom: 1px solid var(--border);
 }
 .pool-name img { vertical-align: -3px; border-radius: 50%; }
-.pool-price { color: #b9c7d4; white-space: nowrap; }
+.pool-price { color: var(--muted); white-space: nowrap; }
 .thin {
-  border: 1px solid #b58900; color: #e3b341; border-radius: 6px;
+  border: 1px solid var(--gold-border); color: var(--gold); border-radius: 6px;
   font-size: 0.72rem; padding: 0.05rem 0.35rem; margin-left: 0.4rem;
 }
 .chips { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 0.5rem 0; }
-.chip.active { border-color: #9fd356; color: #9fd356; }
+.chip.active { border-color: var(--accent); color: var(--accent); }
 #pool-search {
-  width: 100%; padding: 0.5rem; background: #0b0f14; color: #e8eef4;
-  border: 1px solid #2c3e50; border-radius: 8px;
+  width: 100%; padding: 0.5rem; background: var(--input-bg); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 8px;
 }
 .board-round { margin: 0.3rem 0 0.8rem; padding-left: 1.4rem; }
 .board-round li { margin: 0.25rem 0; }
@@ -101,7 +165,7 @@ code { word-break: break-all; }
 dl.verify dt { font-weight: 700; margin-top: 0.8rem; }
 dl.verify dd { margin: 0.2rem 0 0; }
 pre.doc {
-  background: #10161d; border: 1px solid #22303f; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
   padding: 1rem; overflow-x: auto; font-size: 0.8rem; line-height: 1.45;
 }
 @media (max-width: 1023px) {
@@ -128,35 +192,35 @@ table.standings, table.bag-table {
 }
 table.standings th, table.standings td,
 table.bag-table th, table.bag-table td {
-  border-bottom: 1px solid #22303f; padding: 0.5rem;
+  border-bottom: 1px solid var(--border); padding: 0.5rem;
   text-align: left; font-size: 0.92rem; vertical-align: top;
 }
 .standing-cards { display: none; }
 .standing-card {
-  border: 1px solid #22303f; border-radius: 12px; padding: 0.8rem 1rem;
-  background: #10161d; margin: 0.6rem 0;
+  border: 1px solid var(--border); border-radius: 12px; padding: 0.8rem 1rem;
+  background: var(--surface); margin: 0.6rem 0;
 }
 .standing-card p { margin: 0.25rem 0; }
 .bag-drill { margin: 0.5rem 0; }
-.bag-drill summary { cursor: pointer; color: #b9c7d4; }
+.bag-drill summary { cursor: pointer; color: var(--muted); }
 .cap-chip, .boost-chip {
-  border: 1px solid #9fd356; color: #9fd356; border-radius: 6px;
+  border: 1px solid var(--accent); color: var(--accent); border-radius: 6px;
   font-size: 0.72rem; padding: 0.05rem 0.35rem; margin-left: 0.4rem;
   white-space: nowrap;
 }
-.boost-chip { border-color: #e3b341; color: #e3b341; }
+.boost-chip { border-color: var(--gold); color: var(--gold); }
 .dead-chip {
-  border: 1px solid #b00020; color: #ff8a80; border-radius: 6px;
+  border: 1px solid var(--danger-border); color: var(--danger); border-radius: 6px;
   font-size: 0.72rem; padding: 0.05rem 0.35rem; margin-left: 0.4rem;
   white-space: nowrap;
 }
 .stale-chip {
-  border: 1px solid #5a6b7a; color: #8fa3b5; border-radius: 6px;
+  border: 1px solid var(--stale-border); color: var(--faint); border-radius: 6px;
   font-size: 0.72rem; padding: 0.05rem 0.35rem; margin-left: 0.4rem;
   white-space: nowrap;
 }
 .dispute-banner {
-  border: 1px solid #b00020; background: #2a0f14; color: #ffb3ab;
+  border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger-text);
   border-radius: 12px; padding: 0.8rem 1rem; line-height: 1.45;
 }
 .boost-btn { margin: 0.3rem 0.4rem 0.3rem 0; }
@@ -180,8 +244,8 @@ table.bag-table th, table.bag-table td {
 }
 .season-side { position: sticky; top: 1rem; }
 .div-badge {
-  display: inline-block; border: 1px solid #3d5a80; color: #a8c5e0;
-  background: #14202e; border-radius: 999px; font-size: 0.72rem;
+  display: inline-block; border: 1px solid var(--badge-border); color: var(--badge-text);
+  background: var(--badge-bg); border-radius: 999px; font-size: 0.72rem;
   font-weight: 600; padding: 0.05rem 0.45rem; margin-left: 0.4rem;
   white-space: nowrap; vertical-align: 1px;
 }
@@ -191,14 +255,14 @@ table.bag-table th, table.bag-table td {
   max-height: 480px; overflow-y: auto;
 }
 .feed-msg {
-  padding: 0.45rem 0; border-bottom: 1px solid #22303f;
+  padding: 0.45rem 0; border-bottom: 1px solid var(--border);
 }
 .feed-msg p { margin: 0.15rem 0; line-height: 1.45; }
-.feed-meta { color: #8fa3b5; font-size: 0.78rem; }
-.feed-system p:last-child { color: #b9c7d4; }
+.feed-meta { color: var(--faint); font-size: 0.78rem; }
+.feed-system p:last-child { color: var(--muted); }
 .feed-panel .form textarea {
   display: block; margin-top: 0.3rem; padding: 0.5rem; width: 100%;
-  background: #0b0f14; color: #e8eef4; border: 1px solid #2c3e50;
+  background: var(--input-bg); color: var(--text); border: 1px solid var(--border-strong);
   border-radius: 8px; font: inherit; resize: vertical;
 }
 @media (max-width: 1023px) {
@@ -218,3 +282,94 @@ table.bag-table th, table.bag-table td {
   table.moves-table { display: block; overflow-x: auto; }
   .feed-list { max-height: 320px; }
 }
+
+/* Day 9: design pass — consumer polish on the same components.
+   Buttons get a real primary/secondary pair, cards lift on
+   hover, tables highlight the row under the pointer, every
+   interactive element shows a visible focus ring, and the
+   homepage gains a brand lockup, a hero, and a sample of the
+   game itself. Theme flips cross-fade instead of snapping. */
+body, .card, .panel, .lobby-side, .standing-card, .dispute-banner {
+  transition: background-color 0.25s ease, border-color 0.25s ease,
+    color 0.25s ease;
+}
+.button.primary, button.primary {
+  background: var(--accent); border-color: var(--accent);
+  color: var(--accent-ink); font-weight: 600;
+}
+.button:hover, button:hover { border-color: var(--accent); }
+.button.primary:hover, button.primary:hover {
+  border-color: var(--accent); filter: brightness(1.08);
+}
+button:disabled:hover { border-color: var(--border-strong); filter: none; }
+.card {
+  transition: transform 0.15s ease, box-shadow 0.15s ease,
+    border-color 0.15s ease, background-color 0.25s ease;
+}
+.card:hover {
+  transform: translateY(-2px); border-color: var(--border-strong);
+  box-shadow: var(--shadow);
+}
+table.standings tbody tr:hover, table.bag-table tbody tr:hover,
+table.ledger tbody tr:hover { background: var(--surface-hover); }
+a:focus-visible, button:focus-visible, input:focus-visible,
+select:focus-visible, textarea:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--focus); outline-offset: 2px;
+}
+
+/* Brand lockup + theme toggle (every page's topbar). */
+.topbar .brand { display: inline-flex; align-items: center; gap: 0.5rem; }
+.topbar nav { display: flex; align-items: center; flex-wrap: wrap; }
+.brand-mark { width: 26px; height: 26px; color: var(--accent); flex: none; }
+.theme-toggle {
+  display: inline-flex; align-items: center; gap: 0.4rem;
+  margin-left: 1rem; padding: 0.35rem 0.75rem; border-radius: 999px;
+  background: transparent; border: 1px solid var(--border-strong);
+  color: var(--text); font-size: 0.88rem;
+}
+.theme-toggle:hover { border-color: var(--accent); color: var(--accent); }
+.theme-toggle .theme-icon { font-size: 0.95rem; line-height: 1; }
+
+/* Homepage hero: the lockup, the pitch, real CTAs, and a
+   static sample of the game built from the same card styles
+   as the live league screens. */
+.hero { padding-top: 0.5rem; }
+.hero-lockup { display: flex; align-items: center; gap: 0.85rem; }
+.hero-lockup .brand-mark { width: 54px; height: 54px; }
+.hero-lockup h1 { margin: 0; }
+.hero-ctas { display: flex; gap: 0.7rem; flex-wrap: wrap; margin: 1.3rem 0 1.8rem; }
+.hero-ctas .button { padding: 0.65rem 1.2rem; font-size: 1rem; border-radius: 10px; }
+.hero-sample {
+  display: grid; grid-template-columns: 1.15fr 1fr; gap: 1rem;
+  margin-bottom: 2rem; align-items: start;
+}
+.sample-list, .sample-ranks { list-style: none; padding: 0; margin: 0.4rem 0 0; }
+.sample-list li, .sample-ranks li {
+  display: flex; justify-content: space-between; align-items: center;
+  gap: 0.6rem; padding: 0.45rem 0; border-bottom: 1px solid var(--border);
+}
+.sample-list li:last-child, .sample-ranks li:last-child { border-bottom: none; }
+.sample-total { margin: 0.7rem 0 0; }
+.up { color: var(--accent); font-weight: 600; white-space: nowrap; }
+.down { color: var(--down); font-weight: 600; white-space: nowrap; }
+@media (max-width: 767px) {
+  .hero-sample { grid-template-columns: 1fr; }
+  .hero-lockup .brand-mark { width: 44px; height: 44px; }
+}
+
+/* The sign-in block becomes a card like everything else; its
+   ids and structure are Privy's contract and do not change. */
+.auth {
+  border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface); padding: 1.25rem 1.25rem 1.4rem;
+  margin-top: 0.5rem;
+}
+.auth h2 { margin-top: 0; }
+.auth .status { margin-top: 0.5rem; }
+.auth form label { display: block; margin: 0.8rem 0; }
+.auth input {
+  display: block; margin-top: 0.3rem; padding: 0.5rem; width: 100%;
+  max-width: 420px; background: var(--input-bg); color: var(--text);
+  border: 1px solid var(--border-strong); border-radius: 8px;
+}
+.auth .or { color: var(--muted); margin: 0.8rem 0; }

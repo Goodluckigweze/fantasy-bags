@@ -146,17 +146,57 @@ HOME_HTML = """<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Fantasy Bags — draft the market, settle it on-chain</title>
 <link rel="stylesheet" href="/static/style.css">
+__FB_THEME_BOOTSTRAP__
 </head>
 <body>
+<header class="topbar">
+  <a class="brand" href="/">__FB_BRAND_MARK__ Fantasy Bags</a>
+  <nav>
+    <a href="/leagues">Leagues</a>
+    <a href="/leagues/new">Create league</a>
+    <a href="/duels">Duels</a>
+    <a href="/duels/new">Create duel</a>
+    __FB_THEME_TOGGLE__
+  </nav>
+</header>
 <main class="wrap">
-  <h1>Fantasy Bags</h1>
-  <p class="tagline">Fantasy football, but you draft the market.
-  Pick ten assets, lock the draft on Solana, and let real prices
-  settle the season.</p>
-  <p><a href="/leagues">Browse leagues</a> ·
-     <a href="/leagues/new">Create a league</a> ·
-     <a href="/duels">Duels</a> ·
-     <a href="/duels/new">Create a duel</a></p>
+  <section class="hero">
+    <div class="hero-lockup">__FB_BRAND_MARK__<h1>Fantasy Bags</h1></div>
+    <p class="tagline">Fantasy football, but you draft the market.
+    Pick ten assets, lock the draft on Solana, and let real prices
+    settle the season.</p>
+    <p class="hero-ctas">
+      <a class="button primary" href="/leagues">Browse leagues</a>
+      <a class="button" href="/leagues/new">Create a league</a>
+    </p>
+    <div class="hero-sample">
+      <article class="card">
+        <h3>Sample bag <span class="meta">— one player's ten
+        picks, scored live</span></h3>
+        <ul class="sample-list">
+          <li><span>Bitcoin <span class="cap-chip">CAPTAIN ×2</span></span>
+              <span class="up">+6.42%</span></li>
+          <li><span>Ethereum</span><span class="up">+3.18%</span></li>
+          <li><span>Solana</span><span class="down">−1.24%</span></li>
+          <li><span>NVIDIA</span><span class="up">+4.57%</span></li>
+          <li><span>Tesla</span><span class="up">+0.86%</span></li>
+        </ul>
+        <p class="sample-total">Bag score this round:
+        <span class="up">+3.37%</span></p>
+      </article>
+      <article class="card">
+        <h3>Sample standings</h3>
+        <ol class="sample-ranks">
+          <li><span>#1 · You</span><span class="up">+3.37%</span></li>
+          <li><span>#2 · MarketFox</span><span class="up">+2.41%</span></li>
+          <li><span>#3 · QuietWhale</span><span class="up">+0.86%</span></li>
+          <li><span>#4 · MoonBagz</span><span class="down">−1.35%</span></li>
+        </ol>
+        <p class="meta">Four rounds a season. Top of the table
+        takes 60% of the pot.</p>
+      </article>
+    </div>
+  </section>
 
   <section id="auth-box" class="auth">
     <h2>Sign in</h2>
@@ -195,10 +235,13 @@ HOME_HTML = """<!DOCTYPE html>
     <span class="badge">Data by Coingecko API</span>
   </footer>
 </main>
+<script src="/static/theme.js"></script>
 <script type="module" src="/static/privy.js"></script>
 </body>
 </html>
-"""
+""".replace("__FB_THEME_BOOTSTRAP__", render.THEME_BOOTSTRAP) \
+   .replace("__FB_BRAND_MARK__", render.BRAND_MARK) \
+   .replace("__FB_THEME_TOGGLE__", render.THEME_TOGGLE)
 
 CONTENT_TYPES = {
     ".css": "text/css",

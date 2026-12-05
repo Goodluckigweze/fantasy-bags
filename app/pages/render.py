@@ -18,6 +18,37 @@ from .. import ledger, scoring, solana_client
 
 BADGE = '<span class="badge">Data by Coingecko API</span>'
 
+# Day-9 design pass: the brand mark (a money bag with a rising
+# market line, plain inline SVG — no external assets), the
+# pre-paint theme bootstrap, and the topbar theme toggle. The
+# bootstrap runs in <head> so a saved light choice never flashes
+# dark; /static/theme.js wires the button. Dark is the default
+# when nothing is saved.
+BRAND_MARK = (
+    '<svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true" '
+    'focusable="false">'
+    '<path d="M12.4 2.6h7.2c.9 0 1.5 1 1.1 1.8l-1 2h-7.4l-1-2c-.4-.8.2-1.8 1.1-1.8Z" '
+    'fill="currentColor"/>'
+    '<path d="M8.2 8.4h15.6c.8 0 1.5.6 1.6 1.4l1.3 12.4a6.6 6.6 0 0 1-6.6 7.3H11.9'
+    'a6.6 6.6 0 0 1-6.6-7.3L6.6 9.8c.1-.8.8-1.4 1.6-1.4Z" fill="currentColor"/>'
+    '<polyline points="10.6,22.6 14.1,18.7 17.1,20.9 21.9,15.5" fill="none" '
+    'stroke="var(--bg)" stroke-width="2.2" stroke-linecap="round" '
+    'stroke-linejoin="round"/>'
+    '<circle cx="21.9" cy="15.5" r="1.7" fill="var(--bg)"/>'
+    '</svg>')
+
+THEME_BOOTSTRAP = (
+    "<script>(function(){try{var t=localStorage.getItem('fb-theme');"
+    "if(t==='light'||t==='dark'){"
+    "document.documentElement.setAttribute('data-theme',t);}"
+    "}catch(e){}})();</script>")
+
+THEME_TOGGLE = (
+    '<button type="button" id="theme-toggle" class="theme-toggle" '
+    'aria-label="Switch to light theme">'
+    '<span class="theme-icon" aria-hidden="true">☀</span>'
+    '<span class="theme-label">Light</span></button>')
+
 
 def esc(value):
     return html.escape(str(value if value is not None else ""))
@@ -68,22 +99,25 @@ def shell(title, body, user=None):
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{esc(title)} — Fantasy Bags</title>
 <link rel="stylesheet" href="/static/style.css">
+{THEME_BOOTSTRAP}
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="/">Fantasy Bags</a>
+  <a class="brand" href="/">{BRAND_MARK} Fantasy Bags</a>
   <nav>
     <a href="/leagues">Leagues</a>
     <a href="/leagues/new">Create league</a>
     <a href="/duels">Duels</a>
     <a href="/duels/new">Create duel</a>{profile}
     {who}
+    {THEME_TOGGLE}
   </nav>
 </header>
 <main class="wrap wide">
 {body}
   <footer>{BADGE}</footer>
 </main>
+<script src="/static/theme.js"></script>
 <script type="module" src="/static/leagues.js"></script>
 </body>
 </html>
@@ -145,7 +179,7 @@ def leagues_page(leagues, players_by_league, accounting_by_league, user=None,
   <h1>Leagues</h1>
   <p class="tagline">Open leagues filling now. Draft the market,
   lock it on Solana, let real prices settle the season.</p>
-  <p><a class="button" href="/leagues/new">Create a league</a>
+  <p><a class="button primary" href="/leagues/new">Create a league</a>
      <a class="button" href="/duels">Head-to-head duels</a></p>
   <section class="grid">
     {''.join(cards) if cards else '<p>No leagues yet — create the first one.</p>'}
@@ -191,7 +225,7 @@ def create_league_page(user=None):
     <label class="check">
       <input type="checkbox" id="f-private"> Private league (invite code)
     </label>
-    <button type="submit">Create league</button>
+    <button type="submit" class="primary">Create league</button>
     <p id="create-result" class="status"></p>
   </form>
   <p class="fineprint">The rake is fixed at 10% of the pot and the
@@ -320,7 +354,7 @@ def create_duel_page(user=None):
         <option value="async">Async draft</option>
       </select>
     </label>
-    <button type="submit">Create duel</button>
+    <button type="submit" class="primary">Create duel</button>
     <p id="duel-result" class="status"></p>
   </form>
   <p class="fineprint">You stake first from the duel page; the
@@ -879,7 +913,8 @@ def league_page(league, players, accounting, user=None, season=None,
     rake_ex, prize_ex = (scoring.compute_split(example_pot)
                          if paid else (0, [0, 0, 0]))
     seats = "".join(
-        f'<li>Seat {p["seat"]}: <code>{esc(p["wallet"])}</code>'
+        f'<li>Seat {p["seat"]}: <code title="{esc(p["wallet"])}">'
+        f'{esc(_short_wallet(p["wallet"]))}</code>'
         f'{" · paid" if p["paid_tx"] else ""}</li>'
         for p in players) or "<li>No players yet.</li>"
     if not signed_in:
