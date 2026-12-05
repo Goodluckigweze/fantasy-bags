@@ -4,6 +4,54 @@ Live-walkthrough script per spec §11 / Directive 4: every screen is the real ap
 
 ## Build / gate evidence log
 
+### Day 9 (Dec 5) — design pass: light/dark themes, brand hero, consumer polish
+
+Presentation layer only — no route, handler, game, money, draft
+or settlement code changed, and no rules copy was touched.
+
+- **Theme system (`app/static/style.css`, `app/static/theme.js`):**
+  every colour in the stylesheet now reads from a CSS custom
+  property. The dark theme remains the default (`:root`); a
+  designed light theme (`[data-theme="light"]`) swaps the whole
+  palette — warm off-white page, white cards, near-black ink,
+  and the brand green darkened to #437a10 so it stays readable
+  on white (≈5.2:1, vs the dark theme's #9fd356). A toggle in
+  the topbar of every page (☀ Light / ☾ Dark) flips the theme
+  and persists the choice in `localStorage` (`fb-theme`); an
+  inline bootstrap in each page's `<head>` applies the saved
+  choice before first paint, so there is no flash. No saved
+  choice → dark.
+- **Homepage hero (`HOME_HTML`):** the page gains the shared
+  topbar, a brand lockup (inline-SVG money-bag mark with a
+  rising market line — no external assets), real CTA buttons
+  (primary "Browse leagues", secondary "Create a league"), and
+  a static sample of the game built from the live card styles:
+  a sample bag (Bitcoin as captain +6.42%, Ethereum, Solana,
+  NVIDIA, Tesla; bag score +3.37% — the captain-double maths
+  checks out) beside a sample standings card. The Privy
+  sign-in block below is byte-for-byte the same structure and
+  ids as before; it is now styled as a card like the rest.
+- **Polish:** unified primary/secondary button styles, subtle
+  card hover lift + shadow, row hover on standings / bag /
+  ledger tables, visible `:focus-visible` rings, theme flips
+  cross-fade, and the lobby seat list now truncates wallet
+  addresses (first 6…last 4, full address in the `title`
+  attribute — display only).
+- **Verification:** new `tests/test_design.py` (14 tests)
+  asserts the toggle + bootstrap on shell pages and the
+  homepage, both palettes' completeness, the accent contrast
+  split, the hero contents, the untouched Privy ids, and the
+  seat truncation. Rendered screenshots were verified locally
+  at desktop (1440px) and mobile (390px) sizes in BOTH themes
+  — homepage, leagues board, and a settled league page —
+  against the local stack with the Days 1–7 data; the toggle
+  was exercised end-to-end (a saved light choice re-rendered
+  later pages in light without any server state). The one
+  local-only artifact: the Privy library cannot load from this
+  sandbox (no external network), so the sign-in status line
+  shows its offline message in local shots only — the deployed
+  site loads it normally, as proven on Day 8.
+
 ### Day 8 (Dec 5) — activity feed, divisions prestige pack, polish, dress rehearsal
 
 - **Activity feed (`app/feed.py`, §8.1 `messages`, §9.4):** the
