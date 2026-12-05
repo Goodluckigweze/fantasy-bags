@@ -1011,7 +1011,7 @@ def league_page(league, players, accounting, user=None, season=None,
   {_feed_html(league, feed_messages or [], players, user)}
     </aside>
   </div>
-  <script>window.FB_LEAGUE_ID = {esc(repr(league['id']))};</script>
+  <script>window.FB_LEAGUE_ID = {json.dumps(league['id'])};</script>
   {'<script type="module" src="/static/league.js"></script>' if season else ''}
 """
     return shell(league["name"], body, user)
@@ -1064,7 +1064,7 @@ def draft_room_page(league, user=None, demo=False):
   <p id="draft-error" class="status"></p>
   <p><a href="/league/{esc(league['id'])}">Back to the league</a> ·
      <a href="/league/{esc(league['id'])}/verify">Verify</a></p>
-  <script>window.FB_LEAGUE_ID = {esc(repr(league['id']))};</script>
+  <script>window.FB_LEAGUE_ID = {json.dumps(league['id'])};</script>
   <script type="module" src="/static/draft.js"></script>
 """
     return shell(f"Draft room: {league['name']}", body, user)
