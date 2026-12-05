@@ -4,6 +4,113 @@ Live-walkthrough script per spec §11 / Directive 4: every screen is the real ap
 
 ## Build / gate evidence log
 
+### Day 7 (Dec 5) — duels, transfer window, divisions
+
+- **Duels (`app/duels.py`, §2.7, §3.6):** a duel is a
+  `kind='duel'` league row (2 seats, 5 picks, 1 round) reusing
+  entries, the draft engine, the ladder and the Directive-7
+  claim flow. Stake set by the challenger ($1 floor, no maximum
+  — Directive 8; SOL stakes checked at the creation-time
+  CoinGecko rate, recorded on the row), duration 3 or 7 days.
+  Draft is alternating with the challenger first (seeded order
+  `[1,2]×5`, asserted in tests). Settlement: margin > 0.01pp →
+  rake executes to the house, winner's prize (pot − rake)
+  becomes one CLAIMABLE claim; margin ≤ 0.01pp → a DRAW: both
+  stakes refunded in full automatically, no rake row, no claims.
+  Unaccepted duels expire at 48h with the creator's stake
+  refunded by the same runner. One bug found + fixed en route:
+  `accepted_at` was stamped only on the direct-record path —
+  it now stamps in the shared LOBBY→DRAFTING transition, so the
+  payment poller's path stamps it identically (regression test
+  covers both paths).
+- **Transfer window (`app/transfers.py`, §2.5):** open while
+  round 2 is CLOSED and round 3 is not; max 2 swaps per player;
+  exclusive ownership enforced inside the window (a swapped-out
+  asset returns to the pool and can be re-taken — the picks
+  table's blanket UNIQUE was replaced by a partial unique index
+  on ACTIVE rows, with a table-rebuild migration for existing
+  DBs; all 167 production pick rows preserved). A swap closes
+  the outgoing row at round 2, inserts the incoming row from
+  round 3, and writes a `swaps` record priced from the boundary
+  snapshot — the incoming asset gets its own ladder pull at the
+  boundary when the chained snapshot doesn't carry it.
+  Swapping your captain passes the slot at SINGLE weight (the
+  double weight is lost; the record flags it and the UI warns).
+  The draft-lock document is built from draft rows only, so the
+  hash story stays honest: Verify composes bags as draft +
+  swaps and stays green (see fixture proof below). Verify also
+  learned to check each snapshot archive against exactly its
+  own raw_hash group (chained + per-swap pulls share a
+  (phase, round)), and snapshot archives no longer overwrite
+  each other (hash-suffixed names for subset pulls).
+- **Divisions (`app/divisions.py`, §2.4):** season groups with
+  named divisions; at season end the top 2 of each lower
+  division are promoted and the bottom 2 of the division above
+  relegated, computed from FINAL standings and recorded in
+  `division_moves` with their basis, setting the next season's
+  assignments (the settle job applies them automatically once
+  every league in a group is SETTLED; `jobs --run
+  division-moves` runs it standalone; the §8.3 admin manual
+  swap is the fallback). Tie rule at the cut: standings are the
+  §2.8 groups, and a cut landing inside a tied group moves the
+  WHOLE group — level players are never split by a tiebreak.
+  Pots never move; each league settled its own season.
+- **UI (§9.6, §9.4, §9.0):** `/duels` board (open challenges /
+  in flight / settled), `/duels/new` create form, duel detail
+  on the shared league page (duel rules incl. the draw rule,
+  outcome banner, winner's claim state), the transfer panel on
+  the league home (window-gated, swaps remaining, captain
+  warning, swap history), `/groups/<name>` division tables +
+  moves, and a division block on grouped league pages. Badge
+  on every priced screen.
+- **END-TO-END PROOFS** (`scripts/day7_proof.py`):
+  (a) **Devnet duel, decisive** (`lg-53ea2e23`): personas 1+2
+  staked 2 USDC each from their own wallets (entry txs
+  `25VciceQ…`, `jNFVxEf2…`, poller-verified), alternating
+  draft, memo lock `5SkxnuMD…` (hash `c83aa07a2192dd51…`).
+  One §5.3 dispute at the close was admin-resolved via the
+  cross-check path. Margin **0.168pp** → rake 0.4 USDC to the
+  house (tx `669Ls4Er…`, CONFIRMED) and the winner (persona 1)
+  **claimed exactly 3.6 USDC** — real signature, payout tx
+  `TtkH9p2vwtDRvrFQdz9kRQpP4BPsG6ne2YrSaoNPudD963DDzAWWwr1LQF2dacFWc1yiuUd5hSXeTdpWK1AS8W4`,
+  wallet delta exactly +3,600,000. Verify: all checks green.
+  (a′) **Devnet duel, draw** (`lg-6c896565`, the proof's own
+  run): both bags priced identically at open and close
+  (margin 0.0pp) → the draw rule fired on devnet for real:
+  both 2 USDC stakes refunded in full (txs `3Y3hWUnN…`,
+  `2rzBw3uJ…`, CONFIRMED), zero rake rows, zero claims, pot
+  balance 0, Verify green.
+  (b) **Near-tie fixture:** bags engineered 0.005pp apart →
+  DRAW, both 5 USDC stakes refunded, 0 rake transfers, 0
+  claims; the 0.02pp twin case settles as a WIN (both covered
+  in `tests/test_duels.py`).
+  (c) **Transfer-window fixture:** window opened at the
+  round 2/3 boundary; P2 swapped their captain (record flags
+  `was_captain`; round 3 scored over 10 units at −0.90%
+  instead of −1.00%), P1 made 2 swaps and the **third was
+  refused** ("you have used your 2 swaps for this season");
+  season settled and **Verify re-derived fully green with the
+  draft hash matching** — bags compose as draft + swaps.
+  (d) **Divisions fixture:** a completed two-division group
+  (standings +6.00 / +1.4545 / 0.00 / −4.00 in both) produced
+  exactly 4 moves — B1+B2 promoted to Division 1, A3+A4
+  relegated to Division 2 — and the next-season assignments
+  reflect them; re-applying records nothing new.
+- **Tests:** 193 green (160 pre-Day-7 + 33 new): duel creation
+  rules (floor/no-max/durations/SOL rate), alternating order,
+  in-duel exclusivity, winner-claim exactly-once, league
+  settlement refusing duels, no-boost/no-transfers in duels,
+  equal-bag + engineered near-tie draws, the 0.02pp win side
+  of the line, 48h expiry refunds, window shape, captain-swap
+  weight loss, the 2-swap cap, ownership inside the window,
+  pool re-entry, boundary pricing, divisions incl. the
+  boundary-tie whole-group rule and the admin fallback, plus
+  the HTTP surface (duel create/accept, swap endpoint).
+  Housekeeping: the first proof attempt left duel
+  `lg-42a6cba0` in DRAFTING on devnet (two stakes paid, never
+  drafted — the accepted_at bug above, fixed before the
+  successful runs).
+
 ### Day 6 (Dec 5) — settlement, claim execution, Verify
 
 - **Settlement pipeline (`app/settlement.py`, §3.5):** a league
