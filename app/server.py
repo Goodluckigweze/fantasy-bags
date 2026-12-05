@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import auth, cg_client, claims, draft, leagues, ledger
+from . import auth, cg_client, claims, draft, leagues, ledger, lifecycle
 from .pages import render
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -230,7 +230,7 @@ class Handler(BaseHTTPRequestHandler):
             if self._league_or_404(league_id) is None:
                 return
             try:
-                state = draft.draft_state(league_id)
+                state = draft.draft_state(league_id, cg_client=cg())
             except draft.DraftError as e:
                 self._json(400, {"error": str(e)})
                 return
@@ -274,8 +274,18 @@ class Handler(BaseHTTPRequestHandler):
                 return
             players = leagues.list_players(league_id)
             accounting = ledger.pot_accounting(league_id)
+            season = None
+            if league["state"] in ("LIVE", "SETTLING", "SETTLED"):
+                # Frozen rounds + round states only — no CoinGecko
+                # calls in page render; the live table is filled by
+                # the standings API polling (§9.4).
+                try:
+                    season = lifecycle.standings_payload(league_id)
+                except lifecycle.LifecycleError:
+                    season = None
             self._html(200, render.league_page(
-                league, players, accounting, self._session_user()))
+                league, players, accounting, self._session_user(),
+                season=season, demo=draft.demo_mode()))
         elif re.fullmatch(r"/api/leagues/[\w-]+/ledger", self.path):
             league_id = self.path.split("/")[3]
             if self._league_or_404(league_id) is None:
@@ -285,6 +295,16 @@ class Handler(BaseHTTPRequestHandler):
                 "accounting": ledger.pot_accounting(league_id),
                 "claims": claims.list_claims(league_id=league_id),
             })
+        elif re.fullmatch(r"/api/leagues/[\w-]+/standings", self.path):
+            league_id = self.path.split("/")[3]
+            if self._league_or_404(league_id) is None:
+                return
+            try:
+                payload = lifecycle.standings_payload(league_id, client=cg())
+            except lifecycle.LifecycleError as e:
+                self._json(400, {"error": str(e)})
+                return
+            self._json(200, payload)
         elif self.path.startswith("/static/"):
             name = self.path[len("/static/"):]
             f = STATIC_DIR / name
@@ -439,11 +459,27 @@ class Handler(BaseHTTPRequestHandler):
             data = self._read_json_body()
             try:
                 result = draft.set_captain(league_id, user["wallet"],
-                                           data.get("asset_key") or "")
+                                           data.get("asset_key") or "",
+                                           cg_client=cg())
             except draft.DraftError as e:
                 self._json(400, {"error": str(e)})
                 return
             self._json(200, {"captain": result})
+        elif re.fullmatch(r"/api/leagues/[\w-]+/boost", self.path):
+            user = self._session_user()
+            if not user or not user.get("wallet"):
+                self._json(401, {"error": "sign in first"})
+                return
+            league_id = self.path.split("/")[3]
+            data = self._read_json_body()
+            try:
+                result = lifecycle.arm_boost(
+                    league_id, user["wallet"],
+                    int(data.get("round_no") or 0))
+            except (lifecycle.LifecycleError, ValueError) as e:
+                self._json(400, {"error": str(e)})
+                return
+            self._json(200, {"boost": result})
         elif re.fullmatch(r"/api/claims/\d+/request", self.path):
             user = self._session_user()
             if not user or not user.get("wallet"):

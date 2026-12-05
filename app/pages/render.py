@@ -198,7 +198,203 @@ def rules_html(league):
 """
 
 
-def league_page(league, players, accounting, user=None):
+def _pct(value):
+    if value is None:
+        return "—"
+    return f"{value:+.2f}%"
+
+
+def _usd(value):
+    if value is None:
+        return "—"
+    return f"${value:,.2f}"
+
+
+def _price(value):
+    if value is None:
+        return "—"
+    return f"${value:,.4f}" if value < 10 else f"${value:,.2f}"
+
+
+def _short_wallet(wallet):
+    if not wallet or len(wallet) <= 12:
+        return wallet or ""
+    return wallet[:6] + "…" + wallet[-4:]
+
+
+def _pick_rows(picks, price_field):
+    """Per-pick drill-down rows (§9.4): open -> current/close,
+    return, contribution, captain + dead markers."""
+    rows = []
+    for p in picks:
+        cap = ' <span class="cap-chip">CAPTAIN ×2</span>' if p.get("is_captain") else ""
+        dead = (' <span class="dead-chip">DEAD — settled at last price</span>'
+                if p.get("dead") else "")
+        stale = ' <span class="stale-chip">last known price</span>' if p.get("stale") else ""
+        label = esc(p.get("symbol") or p["asset_key"])
+        rows.append(
+            f'<tr><td>{label}{cap}{dead}{stale}</td>'
+            f'<td>{_price(p.get("open"))}</td>'
+            f'<td>{_price(p.get(price_field))}</td>'
+            f'<td>{_pct(p.get("return") * 100 if p.get("return") is not None else None)}</td>'
+            f'<td>{p.get("weight", 1)} unit{"s" if p.get("weight", 1) != 1 else ""}</td></tr>')
+    return "".join(rows)
+
+
+def _standings_block(standings, price_field, heading, provisional=False):
+    """Standings table (desktop) + cards (mobile) + bag drill-down,
+    from one standings list (§9.4, §9.0). Used for the live table
+    and re-rendered client-side by league.js from the same shape."""
+    if not standings:
+        return f"<h2>{esc(heading)}</h2><p>No standings yet.</p>"
+    table_rows, cards = [], []
+    for s in standings:
+        boost = ' <span class="boost-chip">BOOST ×2</span>' if s.get("boost") else ""
+        who = (f'<code title="{esc(s["wallet"])}">'
+               f'{esc(_short_wallet(s["wallet"]))}</code>')
+        table_rows.append(
+            f'<tr><td>{s.get("rank", "")}</td><td>{who}{boost}</td>'
+            f'<td>{_usd(s.get("bag_value_usd"))}</td>'
+            f'<td>{_pct(s.get("round_score_pct"))}</td>'
+            f'<td>{_pct(s.get("cumulative_pct"))}</td></tr>')
+        cards.append(f"""
+    <article class="standing-card">
+      <p><strong>#{s.get('rank', '')} {who}</strong>{boost}</p>
+      <p class="meta">Bag {_usd(s.get('bag_value_usd'))} · Round
+      {_pct(s.get('round_score_pct'))} · Season {_pct(s.get('cumulative_pct'))}</p>
+    </article>""")
+    drills = []
+    for s in standings:
+        drills.append(f"""
+    <details class="bag-drill">
+      <summary>Bag — <code>{esc(_short_wallet(s['wallet']))}</code>
+      (seat {esc(s.get('seat') or '')})</summary>
+      <table class="bag-table">
+        <thead><tr><th>Pick</th><th>Open</th><th>Now / close</th>
+        <th>Return</th><th>Weight</th></tr></thead>
+        <tbody>{_pick_rows(s.get('picks', []), price_field)}</tbody>
+      </table>
+    </details>""")
+    note = ('<p class="fineprint">Provisional — this round is still '
+            'running; scores freeze at the round close.</p>'
+            if provisional else "")
+    return f"""
+  <h2>{esc(heading)}</h2>
+  {note}
+  <table class="standings">
+    <thead><tr><th>#</th><th>Player</th><th>Bag value</th>
+    <th>Round</th><th>Season</th></tr></thead>
+    <tbody>{''.join(table_rows)}</tbody>
+  </table>
+  <div class="standing-cards">{''.join(cards)}</div>
+  {''.join(drills)}"""
+
+
+def season_html(league, season, players, user=None):
+    """The season screen (§9.4) for LIVE / SETTLING / SETTLED
+    leagues: live table, frozen round tabs, cumulative standings,
+    boost arming, dispute banner. Prices shown -> the shell footer
+    carries the badge (§9.8)."""
+    my_wallet = (user or {}).get("wallet")
+    parts = []
+    if season.get("demo_mode"):
+        parts.append('<p class="demo-label">Demo league — accelerated'
+                     ' rounds</p>')
+    for rs in season.get("round_states", []):
+        if rs["state"] == "PAUSED_DISPUTE":
+            parts.append(
+                f'<p class="dispute-banner">Round {rs["round_no"]} '
+                f'settlement is paused: {esc(rs.get("note") or "")} '
+                f'No score freezes on a disputed price.</p>')
+    current = season.get("current_round")
+    live = season.get("live")
+    if league["state"] == "LIVE":
+        if live and live.get("standings"):
+            parts.append(
+                '<div id="standings-live">'
+                + _standings_block(live["standings"], "current",
+                                   f'Round {current} — live table',
+                                   provisional=True)
+                + "</div>")
+        else:
+            parts.append(
+                '<div id="standings-live"><h2>Live table</h2>'
+                '<p>The live table is loading — prices refresh on the'
+                ' 15-minute tick.</p></div>')
+        # Boost arming (§2.2): only for rounds that have not opened.
+        if my_wallet and any(p["wallet"] == my_wallet for p in players) \
+                and league.get("kind") != "duel" and current:
+            buttons = "".join(
+                f'<button type="button" class="boost-btn" '
+                f'data-round="{rn}">Arm all-in boost for round {rn}</button>'
+                for rn in range(current + 1, season["rounds_total"] + 1))
+            if buttons:
+                parts.append(
+                    f'<section class="panel"><h2>All-in boost</h2>'
+                    f'<p class="fineprint">Once per season: double one'
+                    f' round\'s score. It must be armed before that'
+                    f' round opens.</p>{buttons}'
+                    f'<p id="boost-result" class="status"></p></section>')
+    # Frozen rounds, behind tabs (§9.4 round tabs).
+    frozen = season.get("frozen_rounds", [])
+    if frozen:
+        tabs = "".join(
+            f'<button type="button" class="chip round-tab'
+            f'{" active" if i == len(frozen) - 1 else ""}" '
+            f'data-round="{fr["round_no"]}">Round {fr["round_no"]}</button>'
+            for i, fr in enumerate(frozen))
+        sections = []
+        for i, fr in enumerate(frozen):
+            rows = []
+            for wallet, score in sorted(fr["scores"].items(),
+                                        key=lambda kv: -kv[1]):
+                detail = fr["detail"].get(wallet, {})
+                rows.append({
+                    "wallet": wallet, "rank": len(rows) + 1,
+                    "bag_value_usd": detail.get("bag_value_usd"),
+                    "round_score_pct": score,
+                    "cumulative_pct": None,
+                    "boost": detail.get("boost", False),
+                    "picks": detail.get("picks", []),
+                    "seat": next((p["seat"] for p in players
+                                  if p["wallet"] == wallet), None),
+                })
+            for row in rows:
+                row["cumulative_pct"] = sum(
+                    f2["scores"].get(row["wallet"], 0.0)
+                    for f2 in frozen if f2["round_no"] <= fr["round_no"])
+            hidden = "" if i == len(frozen) - 1 else " hidden"
+            sections.append(
+                f'<div class="round-section" data-round="{fr["round_no"]}"'
+                f'{hidden}>'
+                + _standings_block(rows, "close",
+                                   f'Round {fr["round_no"]} — final')
+                + "</div>")
+        parts.append(
+            f'<section><h2>Finished rounds</h2><div class="chips">'
+            f'{tabs}</div>{"".join(sections)}</section>')
+    # Cumulative season standings (frozen rounds only).
+    cumulative = season.get("cumulative") or {}
+    if cumulative:
+        rows = []
+        groups = season.get("groups") or []
+        rank = 1
+        for group in groups:
+            for wallet in group:
+                rows.append({
+                    "wallet": wallet, "rank": rank,
+                    "bag_value_usd": None, "round_score_pct": None,
+                    "cumulative_pct": cumulative[wallet], "picks": [],
+                    "seat": next((p["seat"] for p in players
+                                  if p["wallet"] == wallet), None),
+                })
+            rank += len(group)
+        parts.append(_standings_block(rows, "close", "Season standings"))
+    return "\n".join(parts)
+
+
+def league_page(league, players, accounting, user=None, season=None,
+                demo=False):
     paid = league["entry_asset"] != "NONE"
     signed_in = bool(user)
     my_wallet = (user or {}).get("wallet")
@@ -267,7 +463,9 @@ def league_page(league, players, accounting, user=None):
       <p><a href="/league/{esc(league['id'])}/ledger">Public ledger</a></p>
     </aside>
   </div>
+  {season_html(league, season, players, user) if season else ''}
   <script>window.FB_LEAGUE_ID = {esc(repr(league['id']))};</script>
+  {'<script type="module" src="/static/league.js"></script>' if season else ''}
 """
     return shell(league["name"], body, user)
 

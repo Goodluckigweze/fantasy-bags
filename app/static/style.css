@@ -120,3 +120,50 @@ pre.doc {
   .lobby-side { position: static; }
   table.ledger { display: block; overflow-x: auto; }
 }
+
+/* Day 5: league home — standings, bag drill-down, boost (§9.4). */
+table.standings, table.bag-table {
+  width: 100%; border-collapse: collapse; margin: 0.8rem 0;
+}
+table.standings th, table.standings td,
+table.bag-table th, table.bag-table td {
+  border-bottom: 1px solid #22303f; padding: 0.5rem;
+  text-align: left; font-size: 0.92rem; vertical-align: top;
+}
+.standing-cards { display: none; }
+.standing-card {
+  border: 1px solid #22303f; border-radius: 12px; padding: 0.8rem 1rem;
+  background: #10161d; margin: 0.6rem 0;
+}
+.standing-card p { margin: 0.25rem 0; }
+.bag-drill { margin: 0.5rem 0; }
+.bag-drill summary { cursor: pointer; color: #b9c7d4; }
+.cap-chip, .boost-chip {
+  border: 1px solid #9fd356; color: #9fd356; border-radius: 6px;
+  font-size: 0.72rem; padding: 0.05rem 0.35rem; margin-left: 0.4rem;
+  white-space: nowrap;
+}
+.boost-chip { border-color: #e3b341; color: #e3b341; }
+.dead-chip {
+  border: 1px solid #b00020; color: #ff8a80; border-radius: 6px;
+  font-size: 0.72rem; padding: 0.05rem 0.35rem; margin-left: 0.4rem;
+  white-space: nowrap;
+}
+.stale-chip {
+  border: 1px solid #5a6b7a; color: #8fa3b5; border-radius: 6px;
+  font-size: 0.72rem; padding: 0.05rem 0.35rem; margin-left: 0.4rem;
+  white-space: nowrap;
+}
+.dispute-banner {
+  border: 1px solid #b00020; background: #2a0f14; color: #ffb3ab;
+  border-radius: 12px; padding: 0.8rem 1rem; line-height: 1.45;
+}
+.boost-btn { margin: 0.3rem 0.4rem 0.3rem 0; }
+.boost-btn:disabled { opacity: 0.45; cursor: default; }
+@media (max-width: 767px) {
+  /* Mobile (§9.0): standings become cards; the table is the
+     desktop form of the same data. */
+  table.standings { display: none; }
+  .standing-cards { display: block; }
+  table.bag-table { display: block; overflow-x: auto; }
+}
