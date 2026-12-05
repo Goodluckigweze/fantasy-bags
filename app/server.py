@@ -31,6 +31,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 from . import auth, cg_client, claims, draft, leagues, ledger, lifecycle
+from . import divisions, duels, transfers
 from . import verify as verify_mod
 from .pages import render
 
@@ -91,7 +92,9 @@ HOME_HTML = """<!DOCTYPE html>
   Pick ten assets, lock the draft on Solana, and let real prices
   settle the season.</p>
   <p><a href="/leagues">Browse leagues</a> ·
-     <a href="/leagues/new">Create a league</a></p>
+     <a href="/leagues/new">Create a league</a> ·
+     <a href="/duels">Duels</a> ·
+     <a href="/duels/new">Create a duel</a></p>
 
   <section id="auth-box" class="auth">
     <h2>Sign in</h2>
@@ -215,6 +218,34 @@ class Handler(BaseHTTPRequestHandler):
                                                 accounts, user))
         elif self.path == "/leagues/new":
             self._html(200, render.create_league_page(self._session_user()))
+        elif self.path == "/duels":
+            user = self._session_user()
+            all_duels = duels.list_duels()
+            players = {d["id"]: leagues.list_players(d["id"])
+                       for d in all_duels}
+            accounts = {d["id"]: ledger.pot_accounting(d["id"])
+                        for d in all_duels}
+            self._html(200, render.duels_page(all_duels, players,
+                                              accounts, user))
+        elif self.path == "/duels/new":
+            self._html(200, render.create_duel_page(self._session_user()))
+        elif self.path == "/api/duels":
+            self._json(200, {"duels": duels.list_duels()})
+        elif re.fullmatch(r"/groups/.+", urlparse(self.path).path):
+            from urllib.parse import unquote
+            group = unquote(urlparse(self.path).path.split("/", 2)[2])
+            table = divisions.division_table(group)
+            if not table["divisions"]:
+                self.send_error(404)
+                return
+            try:
+                moves = divisions.list_moves(group)
+            except Exception:
+                moves = []
+            self._html(200, render.group_page(
+                table, moves,
+                divisions.next_season_assignments(group),
+                self._session_user()))
         elif re.fullmatch(r"/league/[\w-]+/draft", self.path):
             league_id = self.path.split("/")[2]
             league = self._league_or_404(league_id)
@@ -332,8 +363,11 @@ class Handler(BaseHTTPRequestHandler):
             league = self._league_or_404(league_id)
             if league is None:
                 return
+            if league.get("kind") == "duel":
+                league = duels.get_duel(league_id) or league
             players = leagues.list_players(league_id)
             accounting = ledger.pot_accounting(league_id)
+            user = self._session_user()
             season = None
             if league["state"] in ("LIVE", "SETTLING", "SETTLED"):
                 # Frozen rounds + round states only — no CoinGecko
@@ -343,10 +377,30 @@ class Handler(BaseHTTPRequestHandler):
                     season = lifecycle.standings_payload(league_id)
                 except lifecycle.LifecycleError:
                     season = None
+            transfer_ctx, swap_assets = None, None
+            if league.get("kind") == "league" \
+                    and league["state"] == "LIVE":
+                try:
+                    transfer_ctx = transfers.window_panel(
+                        league_id, wallet=(user or {}).get("wallet"))
+                    if transfer_ctx.get("open"):
+                        swap_assets = draft.available_assets(
+                            league_id, limit=200)
+                except transfers.SwapError:
+                    transfer_ctx = None
+            group_table = None
+            if league.get("season_group"):
+                try:
+                    group_table = divisions.division_table(
+                        league["season_group"])
+                except Exception:
+                    group_table = None
             self._html(200, render.league_page(
-                league, players, accounting, self._session_user(),
+                league, players, accounting, user,
                 season=season, demo=draft.demo_mode(),
-                claims_list=claims.list_claims(league_id=league_id)))
+                claims_list=claims.list_claims(league_id=league_id),
+                transfer=transfer_ctx, swap_assets=swap_assets,
+                group_table=group_table))
         elif re.fullmatch(r"/api/leagues/[\w-]+/ledger", self.path):
             league_id = self.path.split("/")[3]
             if self._league_or_404(league_id) is None:
@@ -366,6 +420,20 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": str(e)})
                 return
             self._json(200, payload)
+        elif re.fullmatch(r"/api/leagues/[\w-]+/transfers", self.path):
+            league_id = self.path.split("/")[3]
+            if self._league_or_404(league_id) is None:
+                return
+            user = self._session_user()
+            try:
+                panel = transfers.window_panel(
+                    league_id, wallet=(user or {}).get("wallet"))
+            except transfers.SwapError as e:
+                self._json(400, {"error": str(e)})
+                return
+            panel["available"] = draft.available_assets(
+                league_id, limit=200) if panel.get("open") else []
+            self._json(200, panel)
         elif self.path.startswith("/static/"):
             name = self.path[len("/static/"):]
             f = STATIC_DIR / name
@@ -526,6 +594,66 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {"error": str(e)})
                 return
             self._json(200, {"captain": result})
+        elif self.path == "/api/duels":
+            user = self._session_user()
+            if not user:
+                self._json(401, {"error": "sign in first"})
+                return
+            if not user.get("wallet"):
+                self._json(400, {"error": "your account has no wallet yet"})
+                return
+            data = self._read_json_body()
+            try:
+                price = None
+                if (data.get("stake_asset") or "").upper() == "SOL":
+                    price = sol_price_usd()
+                duel = duels.create_duel(
+                    creator_wallet=user["wallet"],
+                    stake_amount=data.get("stake_amount"),
+                    stake_asset=data.get("stake_asset") or "USDC",
+                    duration_days=int(data.get("duration_days") or 7),
+                    draft_mode=data.get("draft_mode") or "live",
+                    name=data.get("name"),
+                    sol_price_usd=price,
+                )
+            except (duels.DuelError, ledger.LedgerError,
+                    ValueError) as e:
+                self._json(400, {"error": str(e)})
+                return
+            except Exception as e:
+                self._json(502, {"error": f"could not price SOL stake: {e}"})
+                return
+            self._json(201, {"duel": duel})
+        elif re.fullmatch(r"/api/duels/[\w-]+/accept", self.path):
+            user = self._session_user()
+            if not user or not user.get("wallet"):
+                self._json(401, {"error": "sign in first"})
+                return
+            duel_id = self.path.split("/")[3]
+            try:
+                instructions = duels.accept_instructions(
+                    duel_id, user["wallet"])
+            except (duels.DuelError, leagues.LeagueError) as e:
+                self._json(400, {"error": str(e)})
+                return
+            self._json(200, {"instructions": instructions})
+        elif re.fullmatch(r"/api/leagues/[\w-]+/swap", self.path):
+            user = self._session_user()
+            if not user or not user.get("wallet"):
+                self._json(401, {"error": "sign in first"})
+                return
+            league_id = self.path.split("/")[3]
+            data = self._read_json_body()
+            try:
+                swap = transfers.make_swap(
+                    league_id, user["wallet"],
+                    data.get("out_asset_key") or "",
+                    data.get("in_asset_key") or "",
+                    cg_client=cg())
+            except transfers.SwapError as e:
+                self._json(400, {"error": str(e)})
+                return
+            self._json(200, {"swap": swap})
         elif re.fullmatch(r"/api/leagues/[\w-]+/boost", self.path):
             user = self._session_user()
             if not user or not user.get("wallet"):

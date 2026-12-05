@@ -42,6 +42,8 @@ def shell(title, body, user=None):
   <nav>
     <a href="/leagues">Leagues</a>
     <a href="/leagues/new">Create league</a>
+    <a href="/duels">Duels</a>
+    <a href="/duels/new">Create duel</a>
     {who}
   </nav>
 </header>
@@ -77,6 +79,8 @@ def _pot_text(league, accounting):
 def leagues_page(leagues, players_by_league, accounting_by_league, user=None):
     cards = []
     for lg in leagues:
+        if lg.get("kind") == "duel":
+            continue  # duels have their own board (§9.6)
         n = len(players_by_league.get(lg["id"], []))
         acct = accounting_by_league.get(lg["id"], {"balance": 0})
         cards.append(f"""
@@ -91,7 +95,8 @@ def leagues_page(leagues, players_by_league, accounting_by_league, user=None):
   <h1>Leagues</h1>
   <p class="tagline">Open leagues filling now. Draft the market,
   lock it on Solana, let real prices settle the season.</p>
-  <p><a class="button" href="/leagues/new">Create a league</a></p>
+  <p><a class="button" href="/leagues/new">Create a league</a>
+     <a class="button" href="/duels">Head-to-head duels</a></p>
   <section class="grid">
     {''.join(cards) if cards else '<p>No leagues yet — create the first one.</p>'}
   </section>
@@ -144,6 +149,188 @@ def create_league_page(user=None):
   sent automatically.</p>
 """
     return shell("Create league", body, user)
+
+
+def duel_rules_html(league):
+    """The published duel rules (§2.7) with this duel's numbers —
+    shown before anyone stakes (the pre-entry contract, §9.2)."""
+    meta = league.get("duel") or {}
+    days = meta.get("duration_days") or league.get("duration_days") or 7
+    stake = _entry_text(league)
+    return f"""
+    <h2>Duel rules (version {esc(league['rules_version'])})</h2>
+    <ul class="rules">
+      <li>Two players, 5 picks each, one round of {days} days.
+      The challenger drafts first; picks then alternate. An asset
+      drafted by one player leaves the board for the other
+      (exclusive ownership). No captain, no boost, no transfers —
+      the pure form.</li>
+      <li>Stake: {esc(stake)}, paid into the pot wallet by both
+      players. The duel starts when the second player stakes the
+      same amount. A duel nobody accepts within 48 hours expires
+      and the challenger's stake is refunded in full.</li>
+      <li>After the draft, the picks are locked: the draft is
+      hashed and the hash is committed in a Solana transaction.
+      Picks cannot be edited after the lock.</li>
+      <li>Winner takes the pot minus the house rake of exactly
+      10%. The prize is <strong>claimed, not sent</strong>: the
+      winner taps Claim, signs with their wallet, and is paid the
+      exact amount (30 days to claim; the network fee is paid by
+      the pot, never deducted).</li>
+      <li><strong>Draw rule:</strong> if the two bags finish
+      within 0.01 percentage points of each other, the duel is a
+      draw — both stakes are returned in full, automatically,
+      with no rake taken.</li>
+      <li>Dead picks: an asset that cannot be priced at the
+      close settles at its last available price.</li>
+    </ul>
+"""
+
+
+def duels_page(duel_list, players_by_id, accounting_by_id, user=None):
+    """The duel board (§9.6, §9.1): open challenges anyone can
+    accept, duels in flight, and settled results."""
+    my_wallet = (user or {}).get("wallet")
+    open_cards, live_cards, done_cards = [], [], []
+    for duel in duel_list:
+        players = players_by_id.get(duel["id"], [])
+        acct = accounting_by_id.get(duel["id"], {"balance": 0})
+        meta = duel.get("duel") or {}
+        mine = any(p["wallet"] == my_wallet for p in players)
+        outcome = ""
+        if meta.get("outcome") == "WIN":
+            outcome = (f' · Won by <code>'
+                       f'{esc(_short_wallet(meta.get("winner_wallet")))}'
+                       f'</code> by {meta.get("margin_pp"):.2f}pp')
+        elif meta.get("outcome") == "DRAW":
+            outcome = " · Draw — both stakes refunded in full"
+        card = f"""
+    <article class="card">
+      <h3><a href="/league/{esc(duel['id'])}">{esc(duel['name'])}</a></h3>
+      <p class="meta">{esc(duel['state'])} · Stake {esc(_entry_text(duel))}
+      · {esc(meta.get('duration_days') or duel.get('duration_days') or 7)} days
+      · Players {len(players)}/2{outcome}</p>
+      <p><a href="/league/{esc(duel['id'])}">Open duel</a> ·
+         <a href="/league/{esc(duel['id'])}/ledger">Ledger</a></p>
+    </article>"""
+        if duel["state"] == "LOBBY" and not mine:
+            open_cards.append(card)
+        elif duel["state"] in ("SETTLED", "CANCELLED"):
+            done_cards.append(card)
+        else:
+            live_cards.append(card)
+    body = f"""
+  <h1>Duels</h1>
+  <p class="tagline">Head-to-head: 5 picks each, winner takes the
+  pot minus the 10% rake. Finish within 0.01 points of each other
+  and both stakes come back in full — no rake on a draw.</p>
+  <p><a class="button" href="/duels/new">Create a duel</a></p>
+  <h2>Open challenges</h2>
+  <section class="grid">
+    {''.join(open_cards) if open_cards else '<p>No open challenges — create one.</p>'}
+  </section>
+  <h2>In flight</h2>
+  <section class="grid">
+    {''.join(live_cards) if live_cards else '<p>Nothing in flight.</p>'}
+  </section>
+  <h2>Settled</h2>
+  <section class="grid">
+    {''.join(done_cards) if done_cards else '<p>No settled duels yet.</p>'}
+  </section>
+"""
+    return shell("Duels", body, user)
+
+
+def create_duel_page(user=None):
+    body = """
+  <h1>Create a duel</h1>
+  <form id="duel-form" class="form">
+    <label>Duel name (optional)
+      <input type="text" id="d-name" maxlength="60">
+    </label>
+    <label>Stake amount (minimum $1, no maximum)
+      <input type="text" id="d-amount" inputmode="decimal" value="5">
+    </label>
+    <label>Stake asset
+      <select id="d-asset">
+        <option value="USDC">USDC</option>
+        <option value="SOL">SOL (converted at the live CoinGecko price)</option>
+      </select>
+    </label>
+    <label>Duration
+      <select id="d-days">
+        <option value="7">7 days</option>
+        <option value="3">3 days</option>
+      </select>
+    </label>
+    <label>Draft mode
+      <select id="d-draft">
+        <option value="live">Live draft (60-second clock)</option>
+        <option value="async">Async draft</option>
+      </select>
+    </label>
+    <button type="submit">Create duel</button>
+    <p id="duel-result" class="status"></p>
+  </form>
+  <p class="fineprint">You stake first from the duel page; the
+  duel starts when a second player stakes the same amount. If
+  nobody accepts within 48 hours, your stake is refunded in
+  full. Winner takes the pot minus the fixed 10% rake; a finish
+  within 0.01 points is a draw and both stakes come back.</p>
+  <script type="module" src="/static/duels.js"></script>
+"""
+    return shell("Create duel", body, user)
+
+
+def group_page(table, moves, assignments, user=None):
+    """A season group's division tables (§9, §2.4): each
+    division's final standings, the recorded promotion /
+    relegation moves, and next season's assignments."""
+    blocks = []
+    for div in table["divisions"]:
+        standings = div["standings"]
+        rows = []
+        rank = 1
+        for group in standings["groups"]:
+            for wallet in group:
+                rows.append({
+                    "wallet": wallet, "rank": rank, "picks": [],
+                    "bag_value_usd": None, "round_score_pct": None,
+                    "cumulative_pct": standings["totals"].get(wallet),
+                    "seat": standings["seats"].get(wallet)})
+            rank += len(group)
+        blocks.append(
+            f'<section><h2>{esc(div["division"] or "Division")} — '
+            f'{esc(div["league_name"])} ({esc(div["state"])})</h2>'
+            + _standings_block(rows, "close", "Standings")
+            + "</section>")
+    move_rows = "".join(
+        f'<tr><td>{esc(m["direction"])}</td>'
+        f'<td><code>{esc(_short_wallet(m["wallet"]))}</code></td>'
+        f'<td>{esc(m["from_division"] or "")} → '
+        f'{esc(m["to_division"] or "")}</td>'
+        f'<td>{esc(m["basis"] or "")}</td></tr>'
+        for m in moves)
+    moves_block = f"""
+  <section class="panel">
+    <h2>Promotion &amp; relegation — next season</h2>
+    <p class="fineprint">Top 2 of each lower division go up,
+    bottom 2 of the division above come down, from the final
+    standings. A tie at the cut moves the whole tied group —
+    level players are never split by a coin flip.</p>
+    <table class="standings">
+      <thead><tr><th>Move</th><th>Player</th><th>Division</th>
+      <th>Basis</th></tr></thead>
+      <tbody>{move_rows if move_rows else
+              '<tr><td colspan="4">No moves recorded yet.</td></tr>'}</tbody>
+    </table>
+  </section>""" if moves is not None else ""
+    body = f"""
+  <h1>{esc(table['season_group'])}</h1>
+  {''.join(blocks)}
+  {moves_block}
+"""
+    return shell(table["season_group"], body, user)
 
 
 def rules_html(league):
@@ -290,7 +477,70 @@ def _standings_block(standings, price_field, heading, provisional=False):
   {''.join(drills)}"""
 
 
-def season_html(league, season, players, user=None):
+def _transfer_panel(league, transfer, swap_assets, players, user):
+    """The transfer-window panel (§9.4, §2.5): rendered only
+    while the window is open. Shows swaps remaining, the viewer's
+    bag with a swap form, the captain warning, and the window's
+    swap history for the whole league."""
+    if not transfer or not transfer.get("open"):
+        return ""
+    my_wallet = (user or {}).get("wallet")
+    is_player = any(p["wallet"] == my_wallet for p in players)
+    history = "".join(
+        f'<li><code>{esc(_short_wallet(s["wallet"]))}</code>: '
+        f'{esc(s.get("out_symbol") or s["out_asset_key"])} → '
+        f'{esc(s.get("in_symbol") or s["in_asset_key"])}'
+        f'{" (captain swapped — double weight lost)" if s.get("was_captain") else ""}</li>'
+        for s in transfer.get("swaps", []))
+    form = ""
+    if is_player:
+        remaining = transfer.get("my_swaps_remaining")
+        out_options = "".join(
+            '<option value="' + esc(p["asset_key"]) + '"'
+            + (' data-captain="1"' if p["is_captain"] else '')
+            + '>' + esc(p.get("symbol") or p["asset_key"])
+            + (' (captain)' if p["is_captain"] else '') + '</option>'
+            for p in transfer.get("my_bag", []))
+        in_options = "".join(
+            f'<option value="{esc(a["id"])}">'
+            f'{esc(a.get("symbol") or a["id"])} — '
+            f'{esc(a.get("name") or "")}</option>'
+            for a in (swap_assets or []))
+        form = f"""
+      <p>You have <strong>{remaining}</strong> swap(s) left in
+      this window (maximum 2 per season).</p>
+      <form id="swap-form" class="form">
+        <label>Swap out
+          <select id="swap-out">{out_options}</select>
+        </label>
+        <label>Swap in (not owned by anyone in this league)
+          <select id="swap-in">{in_options}</select>
+        </label>
+        <p class="fineprint" id="swap-captain-warn" hidden>
+        Warning: that pick is your captain. The replacement takes
+        the slot at SINGLE weight — the captain's double weight
+        is lost for the rest of the season.</p>
+        <button type="submit" id="swap-btn"
+        {'disabled' if not remaining else ''}>Make the swap</button>
+        <p id="swap-result" class="status"></p>
+      </form>"""
+    return f"""
+  <section class="panel" id="transfer-panel">
+    <h2>Transfer window — open</h2>
+    <p class="fineprint">The mid-season window is open (it closes
+    when round 3 closes). A swapped-in asset's run starts from
+    the round 2/3 boundary price — no retroactive gains. Every
+    swap is recorded on the league record and the draft lock is
+    never edited.</p>
+    {form}
+    {'<h3>Swaps so far</h3><ul class="seats">' + history + '</ul>'
+     if history else '<p>No swaps yet in this window.</p>'}
+  </section>
+  <script type="module" src="/static/transfers.js"></script>"""
+
+
+def season_html(league, season, players, user=None, transfer=None,
+                swap_assets=None):
     """The season screen (§9.4) for LIVE / SETTLING / SETTLED
     leagues: live table, frozen round tabs, cumulative standings,
     boost arming, dispute banner. Prices shown -> the shell footer
@@ -335,6 +585,10 @@ def season_html(league, season, players, user=None):
                     f' round\'s score. It must be armed before that'
                     f' round opens.</p>{buttons}'
                     f'<p id="boost-result" class="status"></p></section>')
+    # Transfer window (§2.5): the panel exists only while open.
+    panel = _transfer_panel(league, transfer, swap_assets, players, user)
+    if panel:
+        parts.append(panel)
     # Frozen rounds, behind tabs (§9.4 round tabs).
     frozen = season.get("frozen_rounds", [])
     if frozen:
@@ -453,14 +707,62 @@ def _claims_html(league, claims_list, user=None):
   <script type="module" src="/static/claim.js"></script>"""
 
 
+def _duel_outcome_html(league):
+    """The settled duel's result banner (§9.6): winner + margin,
+    or the draw with its automatic refunds. Claim state renders
+    in the shared prizes block below (§3.5)."""
+    meta = league.get("duel") or {}
+    if not meta.get("outcome"):
+        return ""
+    if meta["outcome"] == "DRAW":
+        return ('<p class="demo-label">Result: DRAW — the bags'
+                f' finished within {abs(meta.get("margin_pp") or 0):.4f}'
+                ' points. Both stakes were refunded in full,'
+                ' automatically, with no rake.</p>')
+    return (f'<p class="demo-label">Result: '
+            f'<code>{esc(_short_wallet(meta.get("winner_wallet")))}</code>'
+            f' wins by {abs(meta.get("margin_pp") or 0):.2f} points.'
+            ' The prize waits below for the winner to claim it.</p>')
+
+
+def _group_block(league, group_table):
+    """Compact division standings for a grouped league (§2.4):
+    every division's current top of table + a link to the full
+    group page."""
+    if not group_table:
+        return ""
+    lines = []
+    for div in group_table["divisions"]:
+        totals = div["standings"]["totals"]
+        leader = max(totals.items(), key=lambda kv: kv[1])[0] \
+            if totals else None
+        lines.append(
+            f'<li>{esc(div["division"] or "")}: '
+            f'<a href="/league/{esc(div["league_id"])}">'
+            f'{esc(div["league_name"])}</a>'
+            + (f' — led by <code>{esc(_short_wallet(leader))}</code>'
+               f' ({totals[leader]:+.2f}%)' if leader else '')
+            + '</li>')
+    return f"""
+  <section class="panel">
+    <h2>Season group — {esc(league['season_group'])}</h2>
+    <ul class="seats">{''.join(lines)}</ul>
+    <p><a href="/groups/{esc(league['season_group'])}">Full
+    division tables + promotion / relegation</a></p>
+  </section>"""
+
+
 def league_page(league, players, accounting, user=None, season=None,
-                demo=False, claims_list=None):
+                demo=False, claims_list=None, transfer=None,
+                swap_assets=None, group_table=None):
+    is_duel = league.get("kind") == "duel"
     paid = league["entry_asset"] != "NONE"
     signed_in = bool(user)
     my_wallet = (user or {}).get("wallet")
     joined = any(p["wallet"] == my_wallet for p in players)
     pot_now = accounting["balance"]
-    example_pot = league["entry_amount"] * max(len(players), 4) \
+    example_pot = league["entry_amount"] * (
+        2 if is_duel else max(len(players), 4)) \
         if paid else league["seed_amount"]
     rake_ex, prize_ex = (scoring.compute_split(example_pot)
                          if paid else (0, [0, 0, 0]))
@@ -507,23 +809,26 @@ def league_page(league, players, accounting, user=None, season=None,
   <p class="meta">State: {esc(league['state'])} · Draft: {esc(league['draft_mode'])}
   · Invite link: <code>/league/{esc(league['id'])}</code></p>
   {invite}
+  {_duel_outcome_html(league) if is_duel else ''}
   <div class="lobby">
-    <section class="lobby-rules">{rules_html(league)}</section>
+    <section class="lobby-rules">{duel_rules_html(league) if is_duel else rules_html(league)}</section>
     <aside class="lobby-side">
-      <h2>Lobby</h2>
+      <h2>{'Duel' if is_duel else 'Lobby'}</h2>
       <p>Pot so far: <strong>{esc(_pot_text(league, accounting))}</strong>
       (live from the ledger)</p>
-      <p>Entry: {esc(_entry_text(league))}</p>
+      <p>{'Stake' if is_duel else 'Entry'}: {esc(_entry_text(league))}</p>
       <p>Players: {len(players)}/{league['max_players']}</p>
       <ul class="seats">{seats}</ul>
-      {'<p class="fineprint">At 4+ players the split is: rake ' + ledger.format_amount(rake_ex, league['entry_asset']) + ', prizes ' + ' / '.join(ledger.format_amount(p, league['entry_asset']) for p in prize_ex) + f' {league["entry_asset"]} (shown for a ' + str(max(len(players), 4)) + '-player pot).</p>' if paid else ''}
+      {'<p class="fineprint">The winner takes the pot minus the rake: rake ' + ledger.format_amount(rake_ex, league['entry_asset']) + ', winner ' + ledger.format_amount(prize_ex[0] + prize_ex[1] + prize_ex[2], league['entry_asset']) + f' {league["entry_asset"]} on a full pot. A draw refunds both stakes in full.</p>' if paid and is_duel else ''}
+      {'<p class="fineprint">At 4+ players the split is: rake ' + ledger.format_amount(rake_ex, league['entry_asset']) + ', prizes ' + ' / '.join(ledger.format_amount(p, league['entry_asset']) for p in prize_ex) + f' {league["entry_asset"]} (shown for a ' + str(max(len(players), 4)) + '-player pot).</p>' if paid and not is_duel else ''}
       {join_panel}
       {'<p><a class="button" href="/league/' + esc(league['id']) + '/draft">Enter the draft room</a></p>' if league['state'] == 'DRAFTING' else ''}
       {'<p><a href="/league/' + esc(league['id']) + '/verify">Verify the draft lock</a></p>' if league['state'] in ('LIVE', 'SETTLING', 'SETTLED') else ''}
       <p><a href="/league/{esc(league['id'])}/ledger">Public ledger</a></p>
     </aside>
   </div>
-  {season_html(league, season, players, user) if season else ''}
+  {season_html(league, season, players, user, transfer=transfer, swap_assets=swap_assets) if season else ''}
+  {_group_block(league, group_table)}
   {_claims_html(league, claims_list or [], user)}
   <script>window.FB_LEAGUE_ID = {esc(repr(league['id']))};</script>
   {'<script type="module" src="/static/league.js"></script>' if season else ''}

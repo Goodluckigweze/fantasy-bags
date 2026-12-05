@@ -211,7 +211,7 @@ def join_free(league_id, wallet, invite_code=None, db_path=None, now=None):
         " joined_at) VALUES (?,?,?,?,?)",
         (league_id, wallet, seat, None, now))
     conn.commit()
-    _maybe_start_draft(league_id, db_path=db_path)
+    _maybe_start_draft(league_id, db_path=db_path, now=now)
     return {"league_id": league_id, "wallet": wallet, "seat": seat}
 
 
@@ -273,7 +273,7 @@ def record_paid_entry(league_id, wallet, tx_sig, amount_base, db_path=None,
     except Exception:
         conn.rollback()
         raise
-    _maybe_start_draft(league_id, db_path=db_path)
+    _maybe_start_draft(league_id, db_path=db_path, now=now)
     return {"league_id": league_id, "wallet": wallet, "seat": seat,
             "tx_sig": tx_sig}
 
@@ -299,12 +299,24 @@ def _set_state(league_id, state, db_path=None):
     conn.commit()
 
 
-def _maybe_start_draft(league_id, db_path=None):
-    """Full league -> DRAFTING (§3.2 step 6)."""
+def _maybe_start_draft(league_id, db_path=None, now=None):
+    """Full league -> DRAFTING (§3.2 step 6). For a duel this
+    transition IS the acceptance (§2.7: the duel activates when
+    the second stake lands), so the acceptance time is stamped
+    on duel_meta here — the one transition point both stake
+    paths (direct record + payment poller) pass through."""
     league = get_league(league_id, db_path=db_path)
     if league and league["state"] == "LOBBY" \
             and player_count(league_id, db_path=db_path) >= league["max_players"]:
         _set_state(league_id, "DRAFTING", db_path=db_path)
+        if league.get("kind") == "duel":
+            conn = dbmod.connect(db_path)
+            conn.execute(
+                "UPDATE duel_meta SET"
+                " accepted_at=COALESCE(accepted_at, ?) WHERE league_id=?",
+                (int(time.time()) if now is None else int(now),
+                 league_id))
+            conn.commit()
         return True
     return False
 

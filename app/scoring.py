@@ -99,6 +99,20 @@ def compute_split(pot_base, paid=True):
     return rake, [first, second, third]
 
 
+def duel_prize(pot_base):
+    """A duel's money (§2.7): the winner takes the pot minus the
+    10% rake — there are no place shares in a two-player game.
+    Returns (rake, winner_prize) in smallest units; the two sum
+    back to the pot exactly. The draw case (§2.7, margin
+    ≤ 0.01pp) never reaches this function: both stakes are
+    refunded in full and the rake is zero."""
+    pot = int(pot_base)
+    if pot < 0:
+        raise ValueError("pot cannot be negative")
+    rake = (pot * RAKE_NUM) // RAKE_DEN
+    return rake, pot - rake
+
+
 def prizes_for_standings(groups, pot_base, paid=True):
     """Assign claimable prize amounts for a finished season.
 

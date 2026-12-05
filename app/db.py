@@ -124,12 +124,16 @@ CREATE TABLE IF NOT EXISTS claims (
 CREATE UNIQUE INDEX IF NOT EXISTS idx_claims_once
     ON claims (league_id, wallet);
 -- Day 4 (§8.1, §2.3, §6.1): the draft engine's tables.
--- picks: one row per drafted asset. The UNIQUE(league_id, asset_key)
--- index is the transactional backbone of EXCLUSIVE OWNERSHIP (§2.3):
--- two concurrent picks of the same asset cannot both land. After
--- draft lock the data layer write-locks this table (§6.1) — the
--- memo_commits row is the lock; transfers (Day 7) insert NEW rows
--- with active_from_round=3 instead of editing history.
+-- picks: one row per drafted asset. EXCLUSIVE OWNERSHIP (§2.3) is
+-- enforced by the partial unique index below: an asset may be
+-- ACTIVELY owned by at most one player per league (rows whose
+-- active_to_round IS NULL). Two concurrent picks of the same asset
+-- cannot both land. Day 7: a transfer (§2.5) closes the outgoing
+-- row (active_to_round=2) and inserts a NEW row for the incoming
+-- asset (active_from_round=3) — history is never edited (§6.1),
+-- and a swapped-out asset, its row closed, can be picked up again
+-- inside the same window. After draft lock the memo_commits row
+-- write-locks the draft itself (§6.1).
 CREATE TABLE IF NOT EXISTS picks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     league_id TEXT NOT NULL,
@@ -141,9 +145,10 @@ CREATE TABLE IF NOT EXISTS picks (
     is_captain INTEGER NOT NULL DEFAULT 0,
     active_from_round INTEGER NOT NULL DEFAULT 1,
     active_to_round INTEGER,
-    UNIQUE (league_id, asset_key),
     UNIQUE (league_id, pick_order)
 );
+CREATE UNIQUE INDEX IF NOT EXISTS idx_picks_active_asset
+    ON picks (league_id, asset_key) WHERE active_to_round IS NULL;
 -- drafts: the engine's per-league state machine (RUNNING ->
 -- CAPTAIN -> LOCKED; duels skip CAPTAIN). order_json is the seeded,
 -- recorded pick order (seat numbers in pick sequence, §2.3);
@@ -251,6 +256,65 @@ CREATE TABLE IF NOT EXISTS trophies (
     standard TEXT,
     created_at INTEGER NOT NULL
 );
+-- Day 7 (§2.5, §8.1): transfer-window swaps. A swap is a
+-- first-class post-lock event with its own record — it never
+-- edits the locked draft; the picks rows it closes/opens carry
+-- the round windows, and Verify composes a bag as draft + swaps.
+-- at_snapshot is the boundary timestamp the swap prices from
+-- (the round-3 open). was_captain records that the outgoing pick
+-- held the captaincy (the incoming asset takes the slot at
+-- SINGLE weight — the double weight is lost, §2.5).
+CREATE TABLE IF NOT EXISTS swaps (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    league_id TEXT NOT NULL,
+    wallet TEXT NOT NULL,
+    out_pick_id INTEGER NOT NULL,
+    out_asset_key TEXT NOT NULL,
+    in_pick_id INTEGER,
+    in_asset_key TEXT NOT NULL,
+    was_captain INTEGER NOT NULL DEFAULT 0,
+    at_snapshot INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    UNIQUE (league_id, wallet, out_pick_id)
+);
+-- Day 7 (§2.7, §3.6): duel bookkeeping. The duel itself is a
+-- leagues row with kind='duel' (2 players, 5 picks, 1 round);
+-- this table carries what the shared row does not: the chosen
+-- duration, the 48-hour accept window, and the settlement
+-- outcome (WIN with the winner + margin, or DRAW under the
+-- ≤0.01pp near-tie rule). settled_at makes duel settlement
+-- idempotent the same way claim/ledger rows make league
+-- settlement idempotent.
+CREATE TABLE IF NOT EXISTS duel_meta (
+    league_id TEXT PRIMARY KEY,
+    duration_days INTEGER NOT NULL DEFAULT 7,
+    expires_at INTEGER,
+    accepted_at INTEGER,
+    outcome TEXT,
+    winner_wallet TEXT,
+    margin_pp REAL,
+    settled_at INTEGER
+);
+-- Day 7 (§2.4): division promotion/relegation records. One row
+-- per player moved between divisions of a season group, with
+-- the standings basis it was computed from. after_round=4 rows
+-- are the season-end moves that set the NEXT season's group
+-- assignments; basis='admin manual swap (§8.3)' marks the
+-- fallback path. The UNIQUE key makes re-applying a computed
+-- move set a no-op.
+CREATE TABLE IF NOT EXISTS division_moves (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    season_group TEXT NOT NULL,
+    league_id TEXT NOT NULL,
+    wallet TEXT NOT NULL,
+    from_division TEXT,
+    to_division TEXT,
+    direction TEXT NOT NULL,
+    after_round INTEGER NOT NULL,
+    basis TEXT,
+    created_at INTEGER NOT NULL,
+    UNIQUE (season_group, league_id, wallet, after_round)
+);
 """
 
 
@@ -266,6 +330,50 @@ def _migrate(conn):
         conn.execute(
             "ALTER TABLE price_snapshots ADD COLUMN dead INTEGER"
             " NOT NULL DEFAULT 0")
+    # Day 7: leagues.duration_days (duels carry their chosen
+    # duration on the shared row; NULL for leagues).
+    league_cols = {r["name"] for r in conn.execute(
+        "PRAGMA table_info(leagues)").fetchall()}
+    if league_cols and "duration_days" not in league_cols:
+        conn.execute(
+            "ALTER TABLE leagues ADD COLUMN duration_days INTEGER")
+    # Day 7: pre-Day-7 picks tables carry a blanket
+    # UNIQUE(league_id, asset_key) from the CREATE TABLE text.
+    # That forbids a swapped-out asset ever being picked up again
+    # (§2.5 returns it to the pool), so rebuild the table without
+    # it; exclusivity is then carried by the partial index on
+    # active rows (idx_picks_active_asset), which the schema
+    # creates for fresh files and the rebuild creates here.
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type='table'"
+        " AND name='picks'").fetchone()
+    if row and row["sql"] and "UNIQUE (league_id, asset_key)" in row["sql"]:
+        conn.executescript("""
+            CREATE TABLE picks_new (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                league_id TEXT NOT NULL,
+                wallet TEXT NOT NULL,
+                asset_key TEXT NOT NULL,
+                pick_order INTEGER NOT NULL,
+                drafted_at INTEGER NOT NULL,
+                auto_picked INTEGER NOT NULL DEFAULT 0,
+                is_captain INTEGER NOT NULL DEFAULT 0,
+                active_from_round INTEGER NOT NULL DEFAULT 1,
+                active_to_round INTEGER,
+                UNIQUE (league_id, pick_order)
+            );
+            INSERT INTO picks_new(id, league_id, wallet, asset_key,
+                pick_order, drafted_at, auto_picked, is_captain,
+                active_from_round, active_to_round)
+                SELECT id, league_id, wallet, asset_key, pick_order,
+                drafted_at, auto_picked, is_captain,
+                active_from_round, active_to_round FROM picks;
+            DROP TABLE picks;
+            ALTER TABLE picks_new RENAME TO picks;
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_picks_active_asset
+                ON picks (league_id, asset_key)
+                WHERE active_to_round IS NULL;
+        """)
     conn.commit()
 
 

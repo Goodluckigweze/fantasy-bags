@@ -87,6 +87,11 @@ def settle_league(league_id, sidecar=None, db_path=None, now=None,
     league = leagues_mod.get_league(league_id, db_path=db_path)
     if league is None:
         raise SettlementError("league not found")
+    if league.get("kind") == "duel":
+        raise SettlementError(
+            "duels settle through app.duels.settle_duel — the"
+            " winner-take-all split and the ≤0.01pp draw rule"
+            " (§2.7) are not the league 60/30/10 split")
     if league["state"] not in ("SETTLING", "SETTLED"):
         raise SettlementError(
             f"league is {league['state']} — settlement needs the"
@@ -239,6 +244,8 @@ def settle_ready_leagues(sidecar=None, db_path=None, now=None,
     for league in leagues_mod.list_leagues(db_path=db_path):
         if league["state"] != "SETTLING":
             continue
+        if league.get("kind") == "duel":
+            continue  # duels: app.duels.settle_ready_duels (§2.7)
         try:
             out.append(settle_league(
                 league["id"], sidecar=sidecar, db_path=db_path,

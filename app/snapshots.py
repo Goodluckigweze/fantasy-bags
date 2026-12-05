@@ -214,6 +214,15 @@ def _archive(db_path, league_id, phase, round_no, ts, records):
     archive_dir = base / "snapshots" / league_id
     archive_dir.mkdir(parents=True, exist_ok=True)
     path = archive_dir / f"{ts}-{phase}-r{round_no}.json"
+    if path.exists() and hashlib.sha256(path.read_bytes()).hexdigest() \
+            != raw_hash:
+        # A second, distinct pull exists for the same (ts, phase,
+        # round) — e.g. a transfer-window boundary price for one
+        # swapped-in asset (Day 7, §2.5), or a dispute re-pull of a
+        # subset (§8.3). Archives are identified by content hash
+        # (§6.2), never by name, so the later pull takes a
+        # hash-suffixed name instead of overwriting the first.
+        path = archive_dir / f"{ts}-{phase}-r{round_no}-{raw_hash[:8]}.json"
     path.write_bytes(raw)
     return raw_hash, str(path)
 

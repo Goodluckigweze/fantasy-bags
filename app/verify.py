@@ -45,6 +45,33 @@ def _check(name, ok, detail):
     return {"name": name, "ok": bool(ok), "detail": detail}
 
 
+def _duel_expectation(recomputed_totals, pot, rows, problems):
+    """The §2.7 expectation for a duel, from recomputed scores:
+    returns (rake, {wallet: (place, amount)}) and appends any
+    draw-shape problems (missing/extra refunds) to `problems`.
+    The claim/rake comparison itself is shared with leagues."""
+    from . import duels as duels_mod
+    if len(recomputed_totals) != 2:
+        problems.append("a duel must recompute to exactly two bags")
+        return 0, {}
+    (w_a, s_a), (w_b, s_b) = sorted(recomputed_totals.items())
+    margin = abs(s_a - s_b)
+    if margin <= duels_mod.NEAR_TIE_PP + 1e-9:
+        refunds = {r["wallet"]: r["amount"] for r in rows
+                   if r["kind"] == "REFUND"
+                   and r["state"] in ledger.COUNTED_STATES}
+        entries = {r["wallet"]: r["amount"] for r in rows
+                   if r["kind"] == "ENTRY"
+                   and r["state"] in ledger.COUNTED_STATES}
+        if refunds != entries:
+            problems.append(
+                f"draw refunds {refunds} != stakes {entries}")
+        return 0, {}
+    winner = w_a if s_a > s_b else w_b
+    rake, prize = scoring.duel_prize(pot)
+    return rake, {winner: (1, prize)}
+
+
 def _archive_dir(db_path, league_id):
     base = Path(db_path).parent if db_path \
         else dbmod.DEFAULT_DB_PATH.parent
@@ -93,8 +120,14 @@ def build_verification(league_id, db_path=None):
             archive_by_hash[hashlib.sha256(f.read_bytes()).hexdigest()] \
                 = f
     for key in snap_keys:
-        rows = snapshots.snapshot_rows(league_id, key["phase"],
-                                       key["round_no"], db_path=db_path)
+        # Rows are checked against THEIR OWN archive: one (phase,
+        # round) can hold several archived pulls — the chained
+        # boundary snapshot plus, e.g., a transfer-window price
+        # pull for a swapped-in asset (Day 7, §2.5) — told apart
+        # by raw_hash, which is an archive's identity (§6.2).
+        rows = [r for r in snapshots.snapshot_rows(
+            league_id, key["phase"], key["round_no"], db_path=db_path)
+            if r["raw_hash"] == key["raw_hash"]]
         entry = {"phase": key["phase"], "round_no": key["round_no"],
                  "ts": key["ts"], "raw_hash": key["raw_hash"],
                  "archive_file":
@@ -194,12 +227,20 @@ def build_verification(league_id, db_path=None):
     # 5. Prizes from the ledger's own inflows (§4.3, §2.8).
     pot = settlement.league_pot(league, db_path=db_path)
     paid = league["entry_asset"] != "NONE"
-    rake, prizes = scoring.prizes_for_standings(
-        recomputed_groups, pot, paid=paid)
     rows = ledger.list_rows(league_id, db_path=db_path)
     claim_rows = claims_mod.list_claims(league_id=league_id,
                                         db_path=db_path)
     prize_problems = []
+    if league.get("kind") == "duel":
+        # Duels (§2.7): winner takes pot − 10% rake as ONE claim,
+        # or — margin ≤ 0.01pp — a draw: no rake, no claims, and
+        # a full REFUND row for each stake. Recomputed from the
+        # re-derived round-1 scores, never from duel_meta.
+        rake, prizes = _duel_expectation(recomputed_totals, pot, rows,
+                                         prize_problems)
+    else:
+        rake, prizes = scoring.prizes_for_standings(
+            recomputed_groups, pot, paid=paid)
     rake_rows = [r for r in rows if r["kind"] == "RAKE"]
     if paid and rake > 0:
         if len(rake_rows) != 1 or rake_rows[0]["amount"] != rake:
@@ -269,7 +310,7 @@ def build_verification(league_id, db_path=None):
         "SELECT * FROM trophies WHERE league_id=?",
         (league_id,)).fetchone()
     report["trophy"] = dict(trophy) if trophy else None
-    if league["state"] == "SETTLED":
+    if league["state"] == "SETTLED" and league.get("kind") != "duel":
         champion = recomputed_groups[0][0] \
             if recomputed_groups and recomputed_groups[0] else None
         checks.append(_check(

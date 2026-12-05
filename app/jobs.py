@@ -28,6 +28,16 @@ Day 6 lands the money jobs (§8.2):
 - execute-claim / confirm-claims: run or finish one claim's
   payout (§3.5 step 3).
 
+Day 7 lands the duel + division jobs (§8.2):
+
+- duel-settler: expire unaccepted duels past their 48-hour
+  window (creator's stake refunded, §2.7), then settle every
+  duel in SETTLING (app/duels.py — winner's prize claimable, or
+  the ≤0.01pp draw refund). It also runs inside `settle`.
+- division-moves: once every league in a season group is
+  SETTLED, compute + record the promotion/relegation moves for
+  the next season (app/divisions.py). Also runs inside `settle`.
+
 Run one manually:
 
     python3 -m app.jobs --run live-tick
@@ -38,6 +48,8 @@ Run one manually:
     python3 -m app.jobs --run claim-expiry
     python3 -m app.jobs --run refund-runner
     python3 -m app.jobs --run execute-claim --claim <id>
+    python3 -m app.jobs --run duel-settler
+    python3 -m app.jobs --run division-moves [--group <name>]
 """
 import argparse
 import json
@@ -46,6 +58,7 @@ import time
 
 from . import claims as claims_mod
 from . import db as dbmod
+from . import divisions, duels
 from . import leagues as leagues_mod
 from . import lifecycle, settlement
 from .cg_client import CoinGeckoClient
@@ -95,23 +108,69 @@ def boundary_settler(client, db_path=None, now=None, league_id=None):
                                       league_id=league_id)
 
 
+def duel_settler(db_path=None, now=None, sidecar=None):
+    """The §8.2 duel settler (Day 7): expire unaccepted duels
+    past 48 hours (stake refunded in full), then settle every
+    duel whose round has closed — winner's prize CLAIMABLE or
+    the near-tie draw refund (§2.7)."""
+    expired = duels.expire_unaccepted_duels(
+        sidecar=sidecar, db_path=db_path, now=now)
+    settled = duels.settle_ready_duels(
+        sidecar=sidecar, db_path=db_path, now=now)
+    return {"expired": expired, "settled": settled}
+
+
+def division_moves(db_path=None, now=None, group=None):
+    """Season-end promotion/relegation (§2.4, Day 7): for every
+    season group whose leagues are ALL settled, compute + record
+    the moves for next season. Groups still playing are reported
+    as pending, never half-applied."""
+    groups = [group] if group else sorted({
+        lg["season_group"] for lg in leagues_mod.list_leagues(
+            db_path=db_path) if lg.get("season_group")})
+    out = []
+    for name in groups:
+        try:
+            moves = divisions.apply_season_moves(
+                name, db_path=db_path, now=now)
+            out.append({"season_group": name, "moves": moves})
+        except divisions.DivisionError as e:
+            out.append({"season_group": name, "pending": str(e)})
+    return out
+
+
 def settle(client, db_path=None, now=None, league_id=None, sidecar=None):
     """Boundary settler + season settlement + claim sweep (§8.2):
     close due rounds, settle every SETTLING league (rake, claims,
-    trophy), then finish any SENT claims that have confirmed."""
+    trophy), then finish any SENT claims that have confirmed.
+    Day 7: the same pass runs the duel settler (expiry +
+    settlement) and applies division moves for any season group
+    that just completed."""
     actions = lifecycle.boundary_settler(
         client, db_path=db_path, now=now, league_id=league_id)
     if league_id:
         league = leagues_mod.get_league(league_id, db_path=db_path)
         settled = []
         if league and league["state"] == "SETTLING":
-            settled = [settlement.settle_league(
-                league_id, sidecar=sidecar, db_path=db_path, now=now)]
+            if league.get("kind") == "duel":
+                settled = [duels.settle_duel(
+                    league_id, sidecar=sidecar, db_path=db_path,
+                    now=now)]
+            else:
+                settled = [settlement.settle_league(
+                    league_id, sidecar=sidecar, db_path=db_path,
+                    now=now)]
+        duel_result = {"expired": [], "settled": []}
     else:
         settled = settlement.settle_ready_leagues(
             sidecar=sidecar, db_path=db_path, now=now)
+        duel_result = duel_settler(db_path=db_path, now=now,
+                                   sidecar=sidecar)
     confirmed = claims_mod.confirm_pending_claims(db_path=db_path)
+    moves = [] if league_id else division_moves(db_path=db_path,
+                                                now=now)
     return {"boundary": actions, "settled": settled,
+            "duels": duel_result, "division_moves": moves,
             "claims_confirmed": [c["id"] for c in confirmed]}
 
 
@@ -137,12 +196,14 @@ def main(argv=None):
                     choices=("live-tick", "boundary-settler", "settle",
                              "resolve-dispute", "claim-expiry",
                              "refund-runner", "execute-claim",
-                             "confirm-claims"))
+                             "confirm-claims", "duel-settler",
+                             "division-moves"))
     ap.add_argument("--league", default=None)
     ap.add_argument("--round", type=int, default=None)
     ap.add_argument("--choice", default="crosscheck",
                     choices=("crosscheck", "repull"))
     ap.add_argument("--claim", type=int, default=None)
+    ap.add_argument("--group", default=None)
     args = ap.parse_args(argv)
     client = CoinGeckoClient()
     if args.run == "live-tick":
@@ -164,6 +225,10 @@ def main(argv=None):
         if not args.claim:
             ap.error("execute-claim needs --claim <id>")
         result = {"claim": claims_mod.execute_claim(args.claim)}
+    elif args.run == "duel-settler":
+        result = duel_settler()
+    elif args.run == "division-moves":
+        result = {"groups": division_moves(group=args.group)}
     else:  # confirm-claims
         result = {"confirmed": claims_mod.confirm_pending_claims()}
     print(json.dumps(result, indent=2, default=str))

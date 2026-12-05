@@ -49,12 +49,24 @@ def rounds_total(league):
     return 1 if league.get("kind") == "duel" else SEASON_ROUNDS
 
 
+def round_length_seconds(league):
+    """Length of one round for this league. Leagues: 7 days (§2.4).
+    Duels: the creator-chosen duration — 3 or 7 days (§2.7) —
+    stored on the league row. DEMO_MODE scales both (§12:
+    "duel durations likewise")."""
+    if draft_mod.demo_mode():
+        return draft_mod.round_seconds()
+    if league.get("kind") == "duel":
+        return int(league.get("duration_days") or 7) * 24 * 3600
+    return draft_mod.round_seconds()
+
+
 def round_window(league, round_no):
     """(open_ts, close_ts) for a round from the lock time (§2.4)."""
     lock = league.get("lock_time")
     if lock is None:
         raise LifecycleError("league has not locked yet")
-    length = draft_mod.round_seconds()
+    length = round_length_seconds(league)
     return lock + (round_no - 1) * length, lock + round_no * length
 
 
@@ -66,7 +78,7 @@ def current_round_no(league, now=None):
     elapsed = now - league["lock_time"]
     if elapsed < 0:
         return 1
-    k = elapsed // draft_mod.round_seconds() + 1
+    k = elapsed // round_length_seconds(league) + 1
     return min(k, rounds_total(league))
 
 

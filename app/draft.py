@@ -251,7 +251,8 @@ def available_assets(league_id, query=None, type_tag=None, db_path=None,
     from .catalog import TYPE_TAGS
     conn = dbmod.connect(db_path)
     taken = {r["asset_key"] for r in conn.execute(
-        "SELECT asset_key FROM picks WHERE league_id=?", (league_id,))}
+        "SELECT asset_key FROM picks WHERE league_id=?"
+        " AND active_to_round IS NULL", (league_id,))}
     rows = conn.execute(
         "SELECT a.asset_key, a.kind, a.symbol, a.name, a.image_url,"
         " a.liquidity_usd, p.price_usd, p.change_24h_pct,"
@@ -288,7 +289,8 @@ def available_assets(league_id, query=None, type_tag=None, db_path=None,
 
 def _auto_pick_key(conn, league_id):
     taken = {r["asset_key"] for r in conn.execute(
-        "SELECT asset_key FROM picks WHERE league_id=?", (league_id,))}
+        "SELECT asset_key FROM picks WHERE league_id=?"
+        " AND active_to_round IS NULL", (league_id,))}
     for key in board_order_for_conn(conn):
         if key not in taken:
             return key
@@ -526,11 +528,13 @@ def set_captain(league_id, wallet, asset_key, db_path=None, now=None,
 
 
 def bag_positions(league_id, wallet, db_path=None):
-    """One player's bag as paper positions (§2.2): $1,000 per pick,
-    $2,000 for the captain — 11 weight units in total."""
+    """One player's CURRENT bag as paper positions (§2.2): $1,000
+    per pick, $2,000 for the captain — 11 weight units in total.
+    Only active picks count: a swapped-out pick (Day 7, §2.5) has
+    left the bag, its replacement is in."""
     positions = []
     for p in list_picks(league_id, db_path=db_path):
-        if p["wallet"] != wallet:
+        if p["wallet"] != wallet or p["active_to_round"] is not None:
             continue
         captain = bool(p["is_captain"])
         positions.append({
@@ -601,7 +605,13 @@ def _opening_snapshot(league_id, picks, db_path, now, cg_client=None):
 def build_lock_document(league, picks, snapshot_prices_hash, lock_time,
                         db_path=None):
     """The canonical §6.1 document, built from stored rows only —
-    the same inputs verify_draft() re-derives from."""
+    the same inputs verify_draft() re-derives from. Only the
+    picks that were IN the draft belong here (active_from_round
+    = 1): transfer-window swaps (Day 7, §2.5) insert rows with
+    active_from_round=3 as post-lock events with their own
+    records — they are never part of, and never edits to, the
+    locked draft this document commits."""
+    picks = [p for p in picks if p.get("active_from_round", 1) == 1]
     players = leagues_mod.list_players(league["id"], db_path=db_path)
     doc = {
         "app": "fantasy-bags",
