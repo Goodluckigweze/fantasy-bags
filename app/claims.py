@@ -164,13 +164,25 @@ def create_claim(league_id, wallet, place, amount_base, asset, db_path=None,
     second row for the same prize impossible."""
     now = int(time.time()) if now is None else int(now)
     conn = dbmod.connect(db_path)
-    cur = conn.execute(
-        "INSERT INTO claims(league_id, wallet, place, amount, asset, state,"
-        " claimable_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
-        (league_id, wallet, place, int(amount_base), asset, "CLAIMABLE",
-         now, now + claim_window_seconds()),
-    )
-    conn.commit()
+    try:
+        cur = conn.execute(
+            "INSERT INTO claims(league_id, wallet, place, amount, asset,"
+            " state, claimable_at, expires_at) VALUES (?,?,?,?,?,?,?,?)",
+            (league_id, wallet, place, int(amount_base), asset,
+             "CLAIMABLE", now, now + claim_window_seconds()),
+        )
+        conn.commit()
+    except Exception:
+        # Roll back on failure — on a settlement re-run the UNIQUE
+        # (league_id, wallet) index makes every existing prize raise
+        # here, and an un-rolled-back failed INSERT leaves this
+        # connection holding the database write lock. The next
+        # writer in the process then dies with "database is
+        # locked": on 2026-12-05 that was settlement's trophy
+        # INSERT on the backfill pass, minting a trophy on chain
+        # that was never recorded.
+        conn.rollback()
+        raise
     return get_claim(cur.lastrowid, db_path=db_path)
 
 
