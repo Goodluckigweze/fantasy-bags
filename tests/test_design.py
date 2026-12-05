@@ -175,5 +175,80 @@ class TestSeatTruncation(unittest.TestCase):
         self.assertNotIn(WALLET, visible)
 
 
+class TestDay10DesignPass(unittest.TestCase):
+    """Round 2: real webfonts, SVG icons, no decorative dashes."""
+
+    def test_webfonts_are_self_hosted_and_referenced(self):
+        css = _css()
+        self.assertIn("@font-face", css)
+        self.assertIn('url("/static/fonts/inter-var.woff2")', css)
+        self.assertIn('url("/static/fonts/space-grotesk-var.woff2")',
+                      css)
+        self.assertIn("font-display: swap", css)
+        # The files actually ship with the app.
+        fonts = Path(STATIC_DIR) / "fonts"
+        for name in ("inter-var.woff2", "space-grotesk-var.woff2"):
+            f = fonts / name
+            self.assertTrue(f.is_file(), f"missing {name}")
+            self.assertGreater(f.stat().st_size, 10_000)
+
+    def test_font_stacks_pair_inter_with_space_grotesk(self):
+        css = _css()
+        body = _block(css, "body")
+        self.assertIn('"Inter"', body)
+        self.assertIn("system-ui", body)  # graceful fallback
+        headings = _block(css, "h1, h2, h3, .topbar .brand")
+        self.assertIn('"Space Grotesk"', headings)
+
+    def test_tabular_numbers_for_scores_and_prices(self):
+        self.assertIn('font-feature-settings: "tnum"', _css())
+
+    def test_toggle_uses_svg_icons_not_unicode_glyphs(self):
+        page = render.leagues_page([], {}, {}, events=[])
+        self.assertIn('class="theme-icon icon-sun"', page)
+        self.assertIn('class="theme-icon icon-moon"', page)
+        self.assertIn("<svg", page)
+
+    def test_no_symbol_glyphs_in_rendered_pages(self):
+        pages = [
+            HOME_HTML,
+            render.leagues_page([], {}, {}, events=[]),
+            render.create_league_page(),
+            render.duels_page([], {}, {}),
+        ]
+        for page in pages:
+            for glyph in ("☀", "☾", "★", "✓", "✗", "🔒"):
+                self.assertNotIn(glyph, page)
+
+    def test_brand_mark_is_a_stroke_svg(self):
+        page = render.leagues_page([], {}, {}, events=[])
+        self.assertIn('fill="none"', page)
+        self.assertIn('stroke="currentColor"', page)
+
+    def test_no_em_dash_in_homepage(self):
+        # The hero and sample cards are the homepage's whole
+        # visible copy surface.
+        self.assertNotIn("—", HOME_HTML)
+        self.assertNotIn("–", HOME_HTML)
+
+    def test_no_em_dash_in_shell_pages(self):
+        for page in (render.leagues_page([], {}, {}, events=[]),
+                     render.create_league_page(),
+                     render.duels_page([], {}, {})):
+            self.assertNotIn("—", page)
+
+    def test_radius_scale_and_hero_glow(self):
+        css = _css()
+        dark = _block(css, ":root")
+        light = _block(css, '[data-theme="light"]')
+        for name in ("--radius-1", "--radius-2", "--radius-3",
+                     "--glow", "--card-inset"):
+            self.assertIsNotNone(_var(dark, name), f"dark missing {name}")
+        self.assertIsNotNone(_var(light, "--glow"))
+        self.assertIsNotNone(_var(light, "--card-inset"))
+        self.assertIn("var(--radius-3)", css)
+        self.assertIn("radial-gradient", css)
+
+
 if __name__ == "__main__":
     unittest.main()

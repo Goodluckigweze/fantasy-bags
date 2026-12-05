@@ -4,6 +4,62 @@ Live-walkthrough script per spec §11 / Directive 4: every screen is the real ap
 
 ## Build / gate evidence log
 
+### Day 10 (Dec 5) — design pass round 2: webfonts, geometric mark, dash-free copy
+
+Presentation layer only, same limits as round 1: no route,
+handler, game, money, draft or settlement logic changed.
+Driven by the user's review of round 1 (the font, a
+"vibe-coded" feel, and decorative dashes).
+
+- **Fonts:** the generic system stack is gone. Inter (400–700)
+  carries body/UI text and Space Grotesk (600/700) carries
+  headings and the wordmark, self-hosted as variable woff2
+  (latin subsets, 48 KB + 22 KB) under `app/static/fonts/`
+  with `@font-face` + `font-display: swap`; the system stack
+  remains as fallback, and the server gained one static
+  content-type entry so `.woff2` serves as `font/woff2`.
+  Headings get slightly tightened letter-spacing, body copy
+  a 1.55 line-height, and standings / bag / ledger tables,
+  the draft clock and the sample lists use tabular figures
+  so scores and prices line up.
+- **De-vibed graphics:** the theme toggle's ☀/☾ unicode
+  glyphs are now inline SVG sun and moon icons (1.5px
+  stroke, same family as the new verify-page check/cross
+  icons, which replace ✓/✗); the draft room's 🔒 is the
+  word "Locked" and ★ captain markers are CAPTAIN chips.
+  The brand mark was redrawn as a geometric stroke bag
+  (knot bar, two cinch ties, trapezoid body, one rising
+  chevron) that reads as a logo at 54px and at 16px.
+  Borders softened, card shadows are now layered (a soft
+  contact shadow + a wide ambient one, plus a subtle inset
+  top highlight), one radius scale (6/10/14px via
+  variables) applies everywhere, and the hero carries a
+  faint radial accent glow, hero only, quiet in both themes.
+- **Copy punctuation:** decorative em dashes were removed
+  from all rendered copy (headings, hero, sample cards,
+  buttons, labels, empty states, page titles) in favour of
+  commas, periods, colons or middot separators; the "—"
+  placeholder for missing numbers is now "n/a". Five rules
+  lines had an em dash swapped for a comma or a period with
+  no change in substance (duel rules ×2, league rules ×3);
+  API error strings got the same punctuation-only treatment.
+  Two deliberate exceptions: `privy.js` / `claim.js` were
+  out of bounds for this pass and their strings are
+  untouched, and the minus sign in the verify page's
+  reconciliation maths ("inflows − outflows") is an
+  arithmetic operator, not punctuation.
+- **Verification:** `tests/test_design.py` grows by 9 tests
+  (23 in the file): the webfont files ship and are
+  referenced, the stacks pair Inter with Space Grotesk,
+  tabular figures are set, the toggle carries SVG icons,
+  no ☀/☾/★/✓/✗/🔒 glyphs and no em dash appear in the
+  rendered homepage or shell pages, and the radius scale +
+  glow variables exist. Full suite: 291 tests green.
+  Screenshots were rendered locally (desktop 1440px and
+  mobile 390px, both themes, homepage + a settled league
+  page) against the local stack; the sign-in status line in
+  local shots shows the known offline-Privy artifact only.
+
 ### Day 9 (Dec 5) — design pass: light/dark themes, brand hero, consumer polish
 
 Presentation layer only — no route, handler, game, money, draft
