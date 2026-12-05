@@ -49,7 +49,18 @@ class Day7ApiTestCase(unittest.TestCase):
         self.cookies = {}
         for i, w in enumerate(PLAYERS):
             sub = f"did:privy:day7-{i}"
-            auth.upsert_user(sub, w)
+            auth.upsert_user(sub)
+            # Bind through the production nonce flow (audit F1).
+            # The lifecycle fixture wallets are synthetic strings,
+            # not real keys, so they cannot produce an Ed25519
+            # signature; the verifier is injected for those —
+            # exactly the seam claims.request_claim uses — while
+            # the HTTP bind route itself never injects one and
+            # always runs the real verifier (covered for real
+            # keys in tests/test_auth_hardening.py).
+            issued = auth.issue_bind_nonce(sub, w)
+            auth.bind_wallet(sub, w, issued["nonce"], b"\x00" * 64,
+                             verifier=lambda w_, m, s: True)
             self.cookies[w] = "fb_session=" + auth.make_session_cookie(
                 sub, w)
 

@@ -135,16 +135,92 @@ class TestUsersAndSession(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def test_upsert_user_defaults_display_name(self):
-        user = auth.upsert_user(
-            "did:privy:abc", "H7msdJHKBbTZtQobYaB7C4CDdMB5ucihUXwsoHsH6whB",
-            db_path=self.db,
-        )
-        self.assertEqual(user["wallet"],
-                         "H7msdJHKBbTZtQobYaB7C4CDdMB5ucihUXwsoHsH6whB")
-        self.assertEqual(user["display_name"], "H7ms…6whB")
+    def test_upsert_user_starts_unbound(self):
+        # Audit F1: creating a user never binds a wallet — there
+        # is no client report in this API at all any more.
+        user = auth.upsert_user("did:privy:abc", db_path=self.db)
+        self.assertIsNone(user["wallet"])
+        self.assertEqual(user["display_name"], "player")
         again = auth.upsert_user("did:privy:abc", db_path=self.db)
         self.assertEqual(again["created_at"], user["created_at"])
+        self.assertIsNone(again["wallet"])
+
+    def test_bind_wallet_with_real_signature(self):
+        from tests.ed25519_testutil import Ed25519Keypair
+
+        kp = Ed25519Keypair(b"\x01" * 32)
+        auth.upsert_user("did:privy:abc", db_path=self.db)
+        issued = auth.issue_bind_nonce(
+            "did:privy:abc", kp.address, db_path=self.db)
+        sig = kp.sign(issued["message"].encode("utf-8"))
+        user = auth.bind_wallet(
+            "did:privy:abc", kp.address, issued["nonce"], sig,
+            db_path=self.db)
+        self.assertEqual(user["wallet"], kp.address)
+        self.assertEqual(user["display_name"],
+                         auth.default_display_name(kp.address))
+        # A later login (upsert) must not disturb the binding.
+        again = auth.upsert_user("did:privy:abc", db_path=self.db)
+        self.assertEqual(again["wallet"], kp.address)
+
+    def test_bind_rejects_garbage_signature_and_burns_nonce(self):
+        from tests.ed25519_testutil import Ed25519Keypair
+
+        kp = Ed25519Keypair(b"\x02" * 32)
+        auth.upsert_user("did:privy:abc", db_path=self.db)
+        issued = auth.issue_bind_nonce(
+            "did:privy:abc", kp.address, db_path=self.db)
+        with self.assertRaises(auth.AuthError):
+            auth.bind_wallet("did:privy:abc", kp.address,
+                             issued["nonce"], b"\x00" * 64,
+                             db_path=self.db)
+        # The failed attempt consumed the nonce: even the correct
+        # signature cannot replay it now.
+        sig = kp.sign(issued["message"].encode("utf-8"))
+        with self.assertRaises(auth.AuthError):
+            auth.bind_wallet("did:privy:abc", kp.address,
+                             issued["nonce"], sig, db_path=self.db)
+        self.assertIsNone(
+            auth.get_user("did:privy:abc", db_path=self.db)["wallet"])
+
+    def test_bind_rejects_other_users_nonce_and_wrong_wallet(self):
+        from tests.ed25519_testutil import Ed25519Keypair
+
+        kp = Ed25519Keypair(b"\x03" * 32)
+        other = Ed25519Keypair(b"\x04" * 32)
+        auth.upsert_user("did:privy:abc", db_path=self.db)
+        auth.upsert_user("did:privy:mallory", db_path=self.db)
+        issued = auth.issue_bind_nonce(
+            "did:privy:abc", kp.address, db_path=self.db)
+        sig = kp.sign(issued["message"].encode("utf-8"))
+        # Mallory cannot spend abc's nonce…
+        with self.assertRaises(auth.AuthError):
+            auth.bind_wallet("did:privy:mallory", kp.address,
+                             issued["nonce"], sig, db_path=self.db)
+        # …and the nonce is not usable for a different wallet,
+        # even signed by that wallet (the message names kp's).
+        issued2 = auth.issue_bind_nonce(
+            "did:privy:abc", kp.address, db_path=self.db)
+        sig2 = other.sign(auth.canonical_bind_message(
+            "did:privy:abc", other.address, issued2["nonce"]
+        ).encode("utf-8"))
+        with self.assertRaises(auth.AuthError):
+            auth.bind_wallet("did:privy:abc", other.address,
+                             issued2["nonce"], sig2, db_path=self.db)
+
+    def test_bind_rejects_expired_nonce(self):
+        from tests.ed25519_testutil import Ed25519Keypair
+
+        kp = Ed25519Keypair(b"\x05" * 32)
+        auth.upsert_user("did:privy:abc", db_path=self.db)
+        t0 = 1_800_000_000
+        issued = auth.issue_bind_nonce(
+            "did:privy:abc", kp.address, db_path=self.db, now=t0)
+        sig = kp.sign(issued["message"].encode("utf-8"))
+        with self.assertRaises(auth.AuthError):
+            auth.bind_wallet("did:privy:abc", kp.address,
+                             issued["nonce"], sig, db_path=self.db,
+                             now=t0 + auth.BIND_NONCE_TTL_SECONDS + 1)
 
     def test_session_cookie_roundtrip_and_tamper(self):
         cookie = auth.make_session_cookie("did:privy:abc", "Wallet111")

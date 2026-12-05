@@ -5,6 +5,10 @@
  * embedded Solana wallet exists, then exchanges the Privy access
  * token for our server session via /api/auth/session — the backend
  * verifies the token against the app JWKS before setting a cookie.
+ * The wallet is then bound by proof, not by report: the server
+ * issues a one-use nonce (/api/auth/bind/nonce), the embedded
+ * wallet signs the bind message, and /api/auth/bind stores the
+ * binding only when the Ed25519 signature verifies.
  *
  * SDK surface used (verified against @privy-io/js-sdk-core 0.82.0):
  *   new Privy({appId, storage: new LocalStorage()})
@@ -30,6 +34,52 @@ function solanaWalletOf(user) {
   return w ? w.address : null;
 }
 
+async function signBindMessage(user, message) {
+  /* Sign with the embedded Solana wallet (same provider pattern
+   * as claim.js): the server only binds a wallet whose key
+   * produced this signature — an address alone proves nothing. */
+  const accounts = (user && user.linked_accounts) || [];
+  const account = accounts.find(
+    (a) => a.type === "wallet" && a.chain_type === "solana" && a.address
+  );
+  if (!account) throw new Error("no embedded Solana wallet to sign with");
+  const provider = await privy.embeddedWallet.getSolanaProvider(account);
+  const messageB64 = btoa(
+    String.fromCharCode(...new TextEncoder().encode(message)));
+  const resp = await provider.request({
+    method: "signMessage",
+    params: { message: messageB64 },
+  });
+  if (!resp || !resp.signature) {
+    throw new Error("the wallet returned no signature");
+  }
+  return resp.signature; // base64, as the server expects
+}
+
+async function bindWallet(user, wallet) {
+  const nresp = await fetch("/api/auth/bind/nonce", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wallet }),
+  });
+  const nbody = await nresp.json().catch(() => ({}));
+  if (!nresp.ok) {
+    throw new Error(nbody.error || "could not start wallet binding");
+  }
+  status("Confirm in your wallet that it belongs to this account…");
+  const signature = await signBindMessage(user, nbody.message);
+  const bresp = await fetch("/api/auth/bind", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ wallet, nonce: nbody.nonce, signature }),
+  });
+  const bbody = await bresp.json().catch(() => ({}));
+  if (!bresp.ok) {
+    throw new Error(bbody.error || "wallet binding failed");
+  }
+  return bbody.user;
+}
+
 async function establishSession(user) {
   let wallet = solanaWalletOf(user);
   if (!wallet) {
@@ -44,11 +94,19 @@ async function establishSession(user) {
   const resp = await fetch("/api/auth/session", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token, wallet }),
+    body: JSON.stringify({ token }),
   });
+  const body = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    const err = await resp.json().catch(() => ({}));
-    throw new Error(err.error || `session failed (${resp.status})`);
+    throw new Error(body.error || `session failed (${resp.status})`);
+  }
+  /* Sign-to-bind: the session alone does not bind the wallet.
+   * If the server has no binding for us — or holds a different
+   * wallet — prove control of this wallet by signing the bind
+   * message. An abandoned signature just leaves the account
+   * wallet-less; wallet actions will ask again. */
+  if (!body.user || body.user.wallet !== wallet) {
+    await bindWallet(user, wallet);
   }
   await refreshMe();
 }

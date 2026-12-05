@@ -13,11 +13,17 @@ verification is implemented with plain modular arithmetic below
 (verification only — we never sign with these keys).
 
 Provenance note: the access token proves WHO the user is; it does
-not carry the embedded wallet address. The client reports the
-wallet address from the signed-in Privy user's linked accounts at
-session creation and we store it (§8.1 `users.wallet`). Cross-check
-against Privy's API (identity token / app secret) is deployment
-work — api.privy.io is unreachable from this VM (see SPIKE_DAY1).
+not carry the embedded wallet address. Because every authorization
+decision in the app is keyed by wallet, a client-reported address
+is never trusted on its own (audit F1): a wallet is bound to a
+Privy user only after the client proves control of it — the
+server issues a single-use bind nonce and the wallet must sign
+the canonical bind message with its Ed25519 key (sign-to-bind,
+`issue_bind_nonce` / `bind_wallet` below). A session with no
+bound wallet is legitimate; wallet-keyed actions refuse until
+one is bound. Cross-check against Privy's API (identity token /
+app secret) remains deployment work — api.privy.io is
+unreachable from this VM (see SPIKE_DAY1).
 """
 import base64
 import hashlib
@@ -136,17 +142,23 @@ def verify_privy_token(token, jwks, app_id, now=None, leeway=0):
         raise AuthError(f"unknown kid: {kid!r}")
     if len(signature) != 64:
         raise AuthError("ES256 signature must be 64 bytes (r||s)")
-    r = int.from_bytes(signature[:32], "big")
-    s = int.from_bytes(signature[32:], "big")
-    signing_input = f"{header_b}.{payload_b}".encode("ascii")
-    digest = hashlib.sha256(signing_input).digest()
-    if not _ecdsa_verify(jwks[kid], digest, r, s):
-        raise AuthError("signature verification failed")
-    exp = claims.get("exp")
-    if exp is None or now > int(exp) + leeway:
+    # Cheap claim checks BEFORE the expensive pure-Python ECDSA
+    # (audit F3): the claims are untrusted at this point, but using
+    # them as a pre-filter only rejects tokens that would fail
+    # anyway — an expired / wrong-issuer / wrong-audience token is
+    # refused in microseconds instead of after two scalar
+    # multiplications. A token with plausible claims and a garbage
+    # signature still reaches the ECDSA below and fails there.
+    try:
+        exp = claims.get("exp")
+        exp_ok = exp is not None and now <= int(exp) + leeway
+        nbf = claims.get("nbf")
+        nbf_ok = nbf is None or now + leeway >= int(nbf)
+    except (TypeError, ValueError):
+        raise AuthError("token has malformed time claims")
+    if not exp_ok:
         raise AuthError("token expired")
-    nbf = claims.get("nbf")
-    if nbf is not None and now + leeway < int(nbf):
+    if not nbf_ok:
         raise AuthError("token not yet valid")
     if claims.get("iss") != "privy.io":
         raise AuthError(f"unexpected issuer: {claims.get('iss')!r}")
@@ -159,6 +171,12 @@ def verify_privy_token(token, jwks, app_id, now=None, leeway=0):
         raise AuthError("audience does not match this app")
     if not claims.get("sub"):
         raise AuthError("token has no subject")
+    r = int.from_bytes(signature[:32], "big")
+    s = int.from_bytes(signature[32:], "big")
+    signing_input = f"{header_b}.{payload_b}".encode("ascii")
+    digest = hashlib.sha256(signing_input).digest()
+    if not _ecdsa_verify(jwks[kid], digest, r, s):
+        raise AuthError("signature verification failed")
     return claims
 
 
@@ -170,8 +188,14 @@ def default_display_name(wallet):
     return "player"
 
 
-def upsert_user(privy_user_id, wallet=None, db_path=None):
-    """Insert the user on first sight; refresh the wallet if it changed."""
+def upsert_user(privy_user_id, db_path=None):
+    """Insert the user on first sight (wallet unbound).
+
+    Deliberately takes NO wallet: a client-reported address is
+    never stored as a binding (audit F1). Wallets are bound only
+    through `bind_wallet`, which requires an Ed25519 proof of
+    control over the address.
+    """
     conn = dbmod.connect(db_path)
     now = int(time.time())
     row = conn.execute(
@@ -183,21 +207,153 @@ def upsert_user(privy_user_id, wallet=None, db_path=None):
         conn.execute(
             "INSERT INTO users(privy_user_id, wallet, display_name, created_at)"
             " VALUES (?,?,?,?)",
-            (privy_user_id, wallet, default_display_name(wallet), now),
+            (privy_user_id, None, default_display_name(None), now),
         )
         conn.commit()
-    elif wallet and row["wallet"] != wallet:
-        conn.execute(
-            "UPDATE users SET wallet=? WHERE privy_user_id=?",
-            (wallet, privy_user_id),
-        )
-        conn.commit()
-    row = conn.execute(
-        "SELECT privy_user_id, wallet, display_name, created_at FROM users"
-        " WHERE privy_user_id=?",
-        (privy_user_id,),
-    ).fetchone()
+        row = conn.execute(
+            "SELECT privy_user_id, wallet, display_name, created_at FROM users"
+            " WHERE privy_user_id=?",
+            (privy_user_id,),
+        ).fetchone()
     return dict(row)
+
+
+# --- Wallet binding: sign-to-bind (audit F1) ----------------------------------
+#
+# The server issues a single-use, short-lived nonce bound to the
+# Privy user AND the wallet being claimed; the client signs the
+# canonical bind message with that wallet's key; the server
+# verifies the Ed25519 signature (the same verifier the prize
+# claim flow uses) before storing the binding. A nonce is consumed
+# by the first bind attempt that presents it — success or failure —
+# so a captured (nonce, signature) pair can never be replayed.
+# Rebinding to a different wallet is the same flow: a fresh nonce
+# and a valid signature from the NEW wallet. There is no other
+# writer of users.wallet.
+
+BIND_NONCE_TTL_SECONDS = 300
+
+_BIND_SCHEMA = """
+CREATE TABLE IF NOT EXISTS bind_nonces (
+    nonce TEXT PRIMARY KEY,
+    privy_user_id TEXT NOT NULL,
+    wallet TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    consumed INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+
+def canonical_bind_message(privy_user_id, wallet, nonce):
+    """The exact text a wallet signs to bind itself to a Privy
+    user. Any change here changes what every signature means —
+    treat as versioned (same discipline as the claim message)."""
+    return (
+        "Fantasy Bags wallet binding\n"
+        f"privy_user_id: {privy_user_id}\n"
+        f"wallet: {wallet}\n"
+        f"nonce: {nonce}"
+    )
+
+
+def issue_bind_nonce(privy_user_id, wallet, db_path=None, now=None):
+    """Issue a fresh bind nonce for (privy_user_id, wallet).
+
+    Any earlier unconsumed nonce for the user is invalidated, so
+    at most one live nonce exists per user. Returns a dict with
+    the nonce, the canonical message to sign, and the expiry.
+    """
+    import secrets as _secrets
+
+    now = int(time.time()) if now is None else int(now)
+    wallet = (wallet or "").strip()
+    if not wallet:
+        raise AuthError("wallet required to issue a bind nonce")
+    nonce = _secrets.token_hex(16)
+    conn = dbmod.connect(db_path)
+    conn.executescript(_BIND_SCHEMA)
+    conn.execute(
+        "DELETE FROM bind_nonces WHERE privy_user_id=? AND consumed=0",
+        (privy_user_id,),
+    )
+    conn.execute(
+        "INSERT INTO bind_nonces(nonce, privy_user_id, wallet,"
+        " created_at, expires_at, consumed) VALUES (?,?,?,?,?,0)",
+        (nonce, privy_user_id, wallet, now,
+         now + BIND_NONCE_TTL_SECONDS),
+    )
+    conn.commit()
+    return {
+        "nonce": nonce,
+        "wallet": wallet,
+        "message": canonical_bind_message(privy_user_id, wallet, nonce),
+        "expires_at": now + BIND_NONCE_TTL_SECONDS,
+    }
+
+
+def bind_wallet(privy_user_id, wallet, nonce, signature, db_path=None,
+                verifier=None, now=None):
+    """Bind `wallet` to the Privy user, given the wallet's
+    Ed25519 signature over the canonical bind message for a live
+    server-issued nonce.
+
+    Raises AuthError on any failure and leaves the existing
+    binding untouched. The verifier is injectable for tests and
+    defaults to the real Ed25519 check (app.claims.verify_ed25519)
+    — production callers never pass one.
+    """
+    now = int(time.time()) if now is None else int(now)
+    wallet = (wallet or "").strip()
+    conn = dbmod.connect(db_path)
+    conn.executescript(_BIND_SCHEMA)
+    row = conn.execute(
+        "SELECT nonce, privy_user_id, wallet, expires_at, consumed"
+        " FROM bind_nonces WHERE nonce=?",
+        (nonce or "",),
+    ).fetchone()
+    if row is None:
+        raise AuthError("unknown bind nonce — request a fresh one")
+    if row["privy_user_id"] != privy_user_id:
+        raise AuthError("bind nonce was issued to a different user")
+    if row["wallet"] != wallet:
+        raise AuthError("bind nonce was issued for a different wallet")
+    if now > row["expires_at"]:
+        raise AuthError("bind nonce expired — request a fresh one")
+    # Consume on first use, atomically: a replayed or racing
+    # second attempt finds consumed=1 and is rejected, whether or
+    # not the first attempt's signature verified.
+    cur = conn.execute(
+        "UPDATE bind_nonces SET consumed=1 WHERE nonce=? AND consumed=0",
+        (nonce,),
+    )
+    conn.commit()
+    if cur.rowcount != 1:
+        raise AuthError("bind nonce already used — request a fresh one")
+    if verifier is None:
+        from .claims import verify_ed25519
+
+        verifier = verify_ed25519
+    message = canonical_bind_message(
+        privy_user_id, wallet, nonce).encode("utf-8")
+    if not verifier(wallet, message, signature):
+        raise AuthError("signature does not verify for this wallet")
+    upsert_user(privy_user_id, db_path=db_path)
+    conn = dbmod.connect(db_path)
+    conn.execute(
+        "UPDATE users SET wallet=? WHERE privy_user_id=?",
+        (wallet, privy_user_id),
+    )
+    # A user still carrying the no-wallet placeholder name gets
+    # the wallet-derived default; a chosen name is left alone.
+    conn.execute(
+        "UPDATE users SET display_name=? WHERE privy_user_id=?"
+        " AND display_name=?",
+        (default_display_name(wallet), privy_user_id,
+         default_display_name(None)),
+    )
+    conn.commit()
+    return get_user(privy_user_id, db_path=db_path)
 
 
 def get_user(privy_user_id, db_path=None):

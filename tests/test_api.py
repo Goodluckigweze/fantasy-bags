@@ -18,12 +18,14 @@ os.environ.setdefault("SESSION_SECRET", "test-secret-for-unit-tests")
 
 from app import auth, claims
 from app.server import Handler
+from tests.ed25519_testutil import Ed25519Keypair
 
-WALLET = "4pz84KGwid1ehVtPyeBZZDMyrArVEfM9YPmpJFob2F2r"
-SIG = bytes.fromhex(
-    "79cb250b741df5c9bb2ea41611f4a4583fc35c3268f3f1feb2f8ba462b24cc1d"
-    "38fb115a4763a65b0c2a5cf8da30df57b2512ab35ca20d64973b258cda33ff08"
-)
+# A real Ed25519 keypair stands in for the player's embedded
+# wallet, so the suite binds it through the production
+# sign-to-bind flow and signs prize claims with it — no mocks,
+# no shortcuts around the verifier.
+KP = Ed25519Keypair(bytes(range(32)))
+WALLET = KP.address
 
 
 class ApiTestCase(unittest.TestCase):
@@ -37,7 +39,13 @@ class ApiTestCase(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever,
                                        daemon=True)
         self.thread.start()
-        auth.upsert_user("did:privy:api-user", WALLET)
+        # Bind the wallet the way production does (audit F1):
+        # server-issued nonce + the wallet's own signature.
+        auth.upsert_user("did:privy:api-user")
+        issued = auth.issue_bind_nonce("did:privy:api-user", WALLET)
+        auth.bind_wallet(
+            "did:privy:api-user", WALLET, issued["nonce"],
+            KP.sign(issued["message"].encode("utf-8")))
         self.cookie = "fb_session=" + auth.make_session_cookie(
             "did:privy:api-user", WALLET)
 
@@ -154,29 +162,33 @@ class TestLeagueApi(ApiTestCase):
 
 
 class TestClaimApi(ApiTestCase):
-    def test_claim_request_with_real_signature(self):
-        # Claim id 1 in a fresh DB is the vector's claim (lg-test01).
+    def _signed_claim(self):
         claim = claims.create_claim("lg-test01", WALLET, 1, 54_000_000,
                                     "USDC", now=1_800_000_000)
+        sig = KP.sign(
+            claims.canonical_claim_message(claim).encode("utf-8"))
+        return claim, sig
+
+    def test_claim_request_with_real_signature(self):
+        claim, sig = self._signed_claim()
         self.assertEqual(claim["id"], 1)
         status, body = self.call("POST", "/api/claims/1/request", {
-            "signature": base64.b64encode(SIG).decode(),
+            "signature": base64.b64encode(sig).decode(),
         }, cookie=self.cookie)
         self.assertEqual(status, 200, body)
         self.assertTrue(body["transitioned"])
         self.assertEqual(body["claim"]["state"], "CLAIM_REQUESTED")
         # Replay: answered with the existing state, no second move.
         status, body = self.call("POST", "/api/claims/1/request", {
-            "signature": base64.b64encode(SIG).decode(),
+            "signature": base64.b64encode(sig).decode(),
         }, cookie=self.cookie)
         self.assertEqual(status, 200)
         self.assertFalse(body["transitioned"])
         self.assertEqual(body["claim"]["state"], "CLAIM_REQUESTED")
 
     def test_claim_request_bad_signature(self):
-        claims.create_claim("lg-test01", WALLET, 1, 54_000_000, "USDC",
-                            now=1_800_000_000)
-        bad = bytearray(SIG)
+        _claim, sig = self._signed_claim()
+        bad = bytearray(sig)
         bad[0] ^= 1
         status, _ = self.call("POST", "/api/claims/1/request", {
             "signature": base64.b64encode(bytes(bad)).decode(),

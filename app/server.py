@@ -5,7 +5,13 @@ Day 1: placeholder home page (with the CoinGecko attribution badge)
 and a health endpoint. Day 2: Privy auth end-to-end — /api/config
 exposes the (public) Privy app ID, /api/auth/session verifies a
 Privy access token against the app JWKS and sets our signed session
-cookie, /api/me returns the session user. Day 3: leagues + entries
+cookie, /api/me returns the session user. Wallet binding is
+sign-to-bind (audit F1): /api/auth/bind/nonce issues a single-use
+nonce and /api/auth/bind stores the wallet only against a valid
+Ed25519 signature from it — a client-reported address alone never
+binds. The auth route is rate-limited (F3), the session cookie is
+Secure by default (F4), state-changing POSTs are Origin-checked
+(F5), and uncaught handler errors become JSON 500s (F6). Day 3: leagues + entries
 + ledger — /leagues (list), /leagues/new (create), /league/<id>
 (lobby + Rules), /league/<id>/ledger (public ledger), and the JSON
 API behind them (/api/leagues, .../join, .../verify-entry,
@@ -25,6 +31,10 @@ import base64
 import json
 import os
 import re
+import threading
+import time
+import traceback
+from collections import deque
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -75,6 +85,58 @@ def privy_jwks():
         )
         _JWKS = auth.load_jwks(path)
     return _JWKS
+
+
+class AttemptLimiter:
+    """Per-key sliding-window attempt limiter (audit F3).
+
+    In-memory and process-local by design: the auth endpoint's
+    cost asymmetry (a junk Privy token forces ~10 ms of pure-
+    Python ECDSA) is a single-process CPU problem, so a single-
+    process bucket is the proportionate control.
+    """
+
+    def __init__(self, limit, window_seconds):
+        self.limit = limit
+        self.window = window_seconds
+        self._hits = {}
+        self._lock = threading.Lock()
+
+    def allow(self, key, now=None):
+        now = time.time() if now is None else now
+        with self._lock:
+            hits = self._hits.setdefault(key, deque())
+            while hits and hits[0] <= now - self.window:
+                hits.popleft()
+            if len(hits) >= self.limit:
+                return False
+            hits.append(now)
+            return True
+
+    def reset(self):
+        with self._lock:
+            self._hits.clear()
+
+
+# ~30 sign-in attempts per minute per IP (audit F3's suggested
+# shape); a human retrying a login never comes close.
+AUTH_ATTEMPT_LIMITER = AttemptLimiter(limit=30, window_seconds=60)
+
+
+def session_cookie_header(cookie_value, max_age):
+    """Set-Cookie value for the session cookie (audit F4).
+
+    `Secure` is on by default — the deployed surface is HTTPS —
+    and is only dropped when FB_DEV_HTTP=1 marks a deliberate
+    plain-HTTP local setup.
+    """
+    attrs = (
+        f"fb_session={cookie_value}; Path=/; HttpOnly;"
+        f" Max-Age={max_age}; SameSite=Lax"
+    )
+    if os.environ.get("FB_DEV_HTTP") != "1":
+        attrs += "; Secure"
+    return attrs
 
 
 HOME_HTML = """<!DOCTYPE html>
@@ -222,8 +284,56 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    # -- routes -------------------------------------------------------
+    # -- request guards -------------------------------------------------
+    def _origin_ok(self):
+        """Server-side CSRF control (audit F5): for state-changing
+        requests, an Origin header (falling back to Referer) that
+        is present must name this host. Requests with neither
+        header (non-browser clients) are unaffected — the control
+        exists to stop a browser being driven cross-site, which is
+        exactly the case where a browser always sends Origin.
+        """
+        candidate = self.headers.get("Origin") or self.headers.get(
+            "Referer")
+        if not candidate:
+            return True
+        host = self.headers.get("Host")
+        if not host:
+            return True
+        return urlparse(candidate).netloc == host
+
     def do_GET(self):
+        try:
+            self._handle_GET()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            # Audit F6: an uncaught exception must become a JSON
+            # 500 (logged server-side), never a dropped connection.
+            traceback.print_exc()
+            try:
+                self._json(500, {"error": "internal server error"})
+            except Exception:
+                pass
+
+    def do_POST(self):
+        try:
+            if not self._origin_ok():
+                self._json(403, {
+                    "error": "cross-origin request rejected"})
+                return
+            self._handle_POST()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        except Exception:
+            traceback.print_exc()
+            try:
+                self._json(500, {"error": "internal server error"})
+            except Exception:
+                pass
+
+    # -- routes -------------------------------------------------------
+    def _handle_GET(self):
         if self.path == "/healthz":
             self._json(200, {"ok": True, "app": "fantasy-bags"})
         elif self.path == "/api/config":
@@ -356,11 +466,17 @@ class Handler(BaseHTTPRequestHandler):
             if self._league_or_404(league_id) is None:
                 return
             qs = parse_qs(urlparse(self.path).query)
+            try:
+                limit = int((qs.get("limit") or ["100"])[0])
+            except (TypeError, ValueError):
+                self._json(400, {
+                    "error": "limit must be an integer"})
+                return
             assets = draft.available_assets(
                 league_id,
                 query=(qs.get("q") or [None])[0],
                 type_tag=(qs.get("type") or [None])[0],
-                limit=int((qs.get("limit") or ["100"])[0]))
+                limit=max(1, min(limit, 500)))
             self._json(200, {"assets": assets})
         elif re.fullmatch(r"/api/leagues/[\w-]+/verify", self.path):
             league_id = self.path.split("/")[3]
@@ -471,11 +587,17 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
-    def do_POST(self):
+    def _handle_POST(self):
         if self.path == "/api/auth/session":
+            # Audit F3: rate-limit before any token work — the
+            # ECDSA this route performs is the expensive part.
+            if not AUTH_ATTEMPT_LIMITER.allow(self.client_address[0]):
+                self._json(429, {
+                    "error": "too many sign-in attempts — wait a"
+                             " minute and try again"})
+                return
             data = self._read_json_body()
             token = data.get("token") or ""
-            wallet = data.get("wallet") or None
             if not token:
                 self._json(400, {"error": "token required"})
                 return
@@ -486,23 +608,65 @@ class Handler(BaseHTTPRequestHandler):
             except auth.AuthError as e:
                 self._json(401, {"error": f"token rejected: {e}"})
                 return
-            user = auth.upsert_user(token_claims["sub"], wallet)
-            cookie_value = auth.make_session_cookie(token_claims["sub"], user["wallet"])
+            # Audit F1: a wallet in the request body is NOT bound
+            # here — binding requires the sign-to-bind proof
+            # (/api/auth/bind/nonce + /api/auth/bind). The session
+            # carries whatever wallet is already bound (or none).
+            user = auth.upsert_user(token_claims["sub"])
+            cookie_value = auth.make_session_cookie(
+                token_claims["sub"], user["wallet"])
             self._json(
                 200,
-                {"user": user},
-                {
-                    "Set-Cookie": (
-                        f"fb_session={cookie_value}; Path=/; HttpOnly;"
-                        f" Max-Age={auth.SESSION_TTL_SECONDS}; SameSite=Lax"
-                    )
-                },
+                {"user": user,
+                 "wallet_bound": bool(user["wallet"])},
+                {"Set-Cookie": session_cookie_header(
+                    cookie_value, auth.SESSION_TTL_SECONDS)},
+            )
+        elif self.path == "/api/auth/bind/nonce":
+            session = self._session()
+            if not session:
+                self._json(401, {"error": "sign in first"})
+                return
+            data = self._read_json_body()
+            try:
+                issued = auth.issue_bind_nonce(
+                    session["sub"], data.get("wallet") or "")
+            except auth.AuthError as e:
+                self._json(400, {"error": str(e)})
+                return
+            self._json(200, issued)
+        elif self.path == "/api/auth/bind":
+            session = self._session()
+            if not session:
+                self._json(401, {"error": "sign in first"})
+                return
+            data = self._read_json_body()
+            try:
+                signature = base64.b64decode(
+                    data.get("signature") or "", validate=True)
+            except Exception:
+                self._json(400, {"error": "signature must be base64"})
+                return
+            try:
+                user = auth.bind_wallet(
+                    session["sub"], data.get("wallet") or "",
+                    data.get("nonce") or "", signature)
+            except auth.AuthError as e:
+                self._json(400, {"error": str(e)})
+                return
+            cookie_value = auth.make_session_cookie(
+                session["sub"], user["wallet"])
+            self._json(
+                200,
+                {"user": user, "wallet_bound": True},
+                {"Set-Cookie": session_cookie_header(
+                    cookie_value, auth.SESSION_TTL_SECONDS)},
             )
         elif self.path == "/api/auth/logout":
             self._json(
                 200,
                 {"ok": True},
-                {"Set-Cookie": "fb_session=; Path=/; HttpOnly; Max-Age=0"},
+                {"Set-Cookie": session_cookie_header("", 0)},
             )
         elif self.path == "/api/leagues":
             user = self._session_user()
@@ -529,11 +693,18 @@ class Handler(BaseHTTPRequestHandler):
                     private=bool(data.get("private")),
                     sol_price_usd=price,
                 )
-            except (leagues.LeagueError, ledger.LedgerError) as e:
+            except (leagues.LeagueError, ledger.LedgerError,
+                    ValueError) as e:
                 self._json(400, {"error": str(e)})
                 return
-            except Exception as e:
-                self._json(502, {"error": f"could not price SOL entry: {e}"})
+            except Exception:
+                # Audit F6: upstream detail is logged server-side,
+                # never returned — it fingerprints the pricing /
+                # RPC stack for whoever provoked the failure.
+                traceback.print_exc()
+                self._json(502, {
+                    "error": "could not price SOL entry —"
+                             " please try again"})
                 return
             self._json(201, {"league": league})
         elif re.fullmatch(r"/api/leagues/[\w-]+/join", self.path):
@@ -634,8 +805,11 @@ class Handler(BaseHTTPRequestHandler):
                     ValueError) as e:
                 self._json(400, {"error": str(e)})
                 return
-            except Exception as e:
-                self._json(502, {"error": f"could not price SOL stake: {e}"})
+            except Exception:
+                traceback.print_exc()
+                self._json(502, {
+                    "error": "could not price SOL stake —"
+                             " please try again"})
                 return
             self._json(201, {"duel": duel})
         elif re.fullmatch(r"/api/duels/[\w-]+/accept", self.path):
