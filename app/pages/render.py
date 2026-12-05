@@ -112,13 +112,37 @@ def player_link(wallet):
 
 
 def shell(title, body, user=None):
-    who = ""
+    # Signed-in account cluster: Profile link, the wallet as its
+    # own chip, Sign out. Every piece is a separate flex item in
+    # the nav (the stylesheet gives the nav a real gap), so no
+    # two pieces can run together. The wallet chip replaces the
+    # old bare "who" span: the default display name IS a
+    # truncated wallet (auth.default_display_name), and as a
+    # plain span it carried no margin in a nav whose spacing
+    # came only from link margins, so it sat flush against the
+    # Profile link and read as one merged word. A custom
+    # display name (not the default wallet truncation) still
+    # shows, ahead of the chip.
+    account = ""
     if user:
-        who = (f'<span class="who">{esc(user.get("display_name") or "")}</span>'
-               f' <a href="#" id="nav-signout">Sign out</a>')
-    profile = ""
-    if user and user.get("wallet"):
-        profile = f' <a href="{player_link(user["wallet"])}">Profile</a>'
+        parts = []
+        wallet = user.get("wallet")
+        name = user.get("display_name") or ""
+        if wallet:
+            parts.append(
+                f'<a href="{player_link(wallet)}">Profile</a>')
+            default_name = f"{wallet[:4]}…{wallet[-4:]}" \
+                if len(wallet) > 10 else wallet
+            if name and name not in (wallet, default_name,
+                                     _short_wallet(wallet)):
+                parts.append(f'<span class="who">{esc(name)}</span>')
+            parts.append(
+                f'<span class="wallet-chip" title="{esc(wallet)}">'
+                f'<code>{esc(_short_wallet(wallet))}</code></span>')
+        elif name:
+            parts.append(f'<span class="who">{esc(name)}</span>')
+        parts.append('<a href="#" id="nav-signout">Sign out</a>')
+        account = "".join(parts)
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -135,8 +159,7 @@ def shell(title, body, user=None):
     <a href="/leagues">Leagues</a>
     <a href="/leagues/new">Create league</a>
     <a href="/duels">Duels</a>
-    <a href="/duels/new">Create duel</a>{profile}
-    {who}
+    <a href="/duels/new">Create duel</a>{account}
     {THEME_TOGGLE}
   </nav>
 </header>

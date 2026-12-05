@@ -250,5 +250,53 @@ class TestDay10DesignPass(unittest.TestCase):
         self.assertIn("radial-gradient", css)
 
 
+class TestTopbarAccountCluster(unittest.TestCase):
+    """The signed-in topbar account cluster. The wallet used to
+    render as a bare <span class="who"> holding the default
+    display name (itself a truncated wallet): nav spacing came
+    only from link margins, the span carried none, and it sat
+    flush against the Profile link, reading as one merged word
+    ("Profile7v54...VFi9" in the demo video). The wallet is now
+    its own chip element and nav spacing is a container gap."""
+
+    def _page(self, user):
+        return render.leagues_page([], {}, {}, user=user, events=[])
+
+    def test_wallet_is_a_chip_not_a_bare_span(self):
+        user = {"wallet": WALLET,
+                "display_name": WALLET[:4] + "…" + WALLET[-4:]}
+        page = self._page(user)
+        self.assertIn('class="wallet-chip"', page)
+        self.assertIn(f'title="{WALLET}"', page)
+        self.assertIn(f"<code>{SHORT}</code>", page)
+        # The default display name is the same truncated wallet;
+        # it must not also print as a bare "who" span beside it.
+        self.assertNotIn('class="who"', page)
+
+    def test_profile_signout_and_chip_are_distinct_elements(self):
+        user = {"wallet": WALLET, "display_name": "player"}
+        page = self._page(user)
+        self.assertIn(f'<a href="/players/{WALLET}">Profile</a>', page)
+        self.assertIn('id="nav-signout"', page)
+        # The Profile link closes before the chip opens: separate
+        # elements, not one merged text run.
+        self.assertLess(page.index(">Profile</a>"),
+                        page.index('class="wallet-chip"'))
+
+    def test_custom_display_name_still_shows(self):
+        user = {"wallet": WALLET, "display_name": "MarketFox"}
+        page = self._page(user)
+        self.assertIn('<span class="who">MarketFox</span>', page)
+        self.assertIn('class="wallet-chip"', page)
+
+    def test_nav_spacing_comes_from_the_container_gap(self):
+        css = _css()
+        nav = _block(css, ".topbar nav")
+        self.assertIn("gap:", nav)
+        chip = _block(css, ".wallet-chip")
+        self.assertIn("border-radius: 999px", chip)
+        self.assertIn("white-space: nowrap", chip)
+
+
 if __name__ == "__main__":
     unittest.main()
