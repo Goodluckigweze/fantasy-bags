@@ -1,0 +1,174 @@
+"""Tests: Day-3 HTTP API — league create/join/verify + claim
+request — against the real server handler on an ephemeral port,
+with a temp DB. The chain is not touched: verify-entry is checked
+for its honest "not found yet" answer, and payment recording is
+covered at the module level in test_leagues.py.
+"""
+import base64
+import json
+import os
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
+
+os.environ.setdefault("SESSION_SECRET", "test-secret-for-unit-tests")
+
+from app import auth, claims
+from app.server import Handler
+
+WALLET = "4pz84KGwid1ehVtPyeBZZDMyrArVEfM9YPmpJFob2F2r"
+SIG = bytes.fromhex(
+    "79cb250b741df5c9bb2ea41611f4a4583fc35c3268f3f1feb2f8ba462b24cc1d"
+    "38fb115a4763a65b0c2a5cf8da30df57b2512ab35ca20d64973b258cda33ff08"
+)
+
+
+class ApiTestCase(unittest.TestCase):
+    def setUp(self):
+        fd, self.db_path = tempfile.mkstemp(suffix=".db")
+        os.close(fd)
+        self._old_db = os.environ.get("FB_DB_PATH")
+        os.environ["FB_DB_PATH"] = self.db_path
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever,
+                                       daemon=True)
+        self.thread.start()
+        auth.upsert_user("did:privy:api-user", WALLET)
+        self.cookie = "fb_session=" + auth.make_session_cookie(
+            "did:privy:api-user", WALLET)
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.server.server_close()
+        if self._old_db is None:
+            os.environ.pop("FB_DB_PATH", None)
+        else:
+            os.environ["FB_DB_PATH"] = self._old_db
+        for suffix in ("", "-wal", "-shm"):
+            try:
+                os.unlink(self.db_path + suffix)
+            except OSError:
+                pass
+
+    def call(self, method, path, payload=None, cookie=None):
+        data = json.dumps(payload).encode() if payload is not None else None
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}", data=data, method=method)
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
+        if cookie:
+            req.add_header("Cookie", cookie)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                return resp.status, self._body(resp.read().decode())
+        except urllib.error.HTTPError as e:
+            return e.code, self._body(e.read().decode())
+
+    @staticmethod
+    def _body(text):
+        try:
+            return json.loads(text or "{}")
+        except Exception:
+            return text
+
+    def create_usdc_league(self):
+        status, body = self.call("POST", "/api/leagues", {
+            "name": "API League", "entry_asset": "USDC",
+            "entry_amount": "10", "max_players": 4,
+        }, cookie=self.cookie)
+        self.assertEqual(status, 201, body)
+        return body["league"]
+
+
+class TestLeagueApi(ApiTestCase):
+    def test_create_requires_signin(self):
+        status, _ = self.call("POST", "/api/leagues",
+                              {"name": "X", "entry_asset": "USDC",
+                               "entry_amount": "10"})
+        self.assertEqual(status, 401)
+
+    def test_create_and_fetch_pages(self):
+        league = self.create_usdc_league()
+        self.assertEqual(league["entry_amount"], 10_000_000)
+        status, _ = self.call("GET", "/leagues", cookie=self.cookie)
+        self.assertEqual(status, 200)
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}/league/{league['id']}")
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            page = resp.read().decode()
+        self.assertIn("API League", page)
+        self.assertIn("Data by Coingecko API", page)
+        self.assertIn("Prizes are not sent automatically", page)
+        self.assertIn("10% of the pot", page)
+
+    def test_create_below_floor_rejected(self):
+        status, body = self.call("POST", "/api/leagues", {
+            "name": "Cheap", "entry_asset": "USDC", "entry_amount": "0.50",
+        }, cookie=self.cookie)
+        self.assertEqual(status, 400)
+        self.assertIn("minimum is $1", body["error"])
+
+    def test_join_paid_returns_instructions(self):
+        league = self.create_usdc_league()
+        status, body = self.call(
+            "POST", f"/api/leagues/{league['id']}/join", {},
+            cookie=self.cookie)
+        self.assertEqual(status, 200, body)
+        ins = body["instructions"]
+        self.assertEqual(ins["memo"], f"FB:{league['id']}")
+        self.assertEqual(ins["amount_base"], 10_000_000)
+
+    def test_verify_entry_honest_when_unpaid(self):
+        league = self.create_usdc_league()
+        status, body = self.call(
+            "POST", f"/api/leagues/{league['id']}/verify-entry", {},
+            cookie=self.cookie)
+        self.assertEqual(status, 404)
+        self.assertIn("no verified payment", body["error"])
+
+    def test_ledger_json(self):
+        league = self.create_usdc_league()
+        status, body = self.call(
+            "GET", f"/api/leagues/{league['id']}/ledger", cookie=self.cookie)
+        self.assertEqual(status, 200)
+        self.assertEqual(body["accounting"]["balance"], 0)
+        self.assertEqual(body["rows"], [])
+
+
+class TestClaimApi(ApiTestCase):
+    def test_claim_request_with_real_signature(self):
+        # Claim id 1 in a fresh DB is the vector's claim (lg-test01).
+        claim = claims.create_claim("lg-test01", WALLET, 1, 54_000_000,
+                                    "USDC", now=1_800_000_000)
+        self.assertEqual(claim["id"], 1)
+        status, body = self.call("POST", "/api/claims/1/request", {
+            "signature": base64.b64encode(SIG).decode(),
+        }, cookie=self.cookie)
+        self.assertEqual(status, 200, body)
+        self.assertTrue(body["transitioned"])
+        self.assertEqual(body["claim"]["state"], "CLAIM_REQUESTED")
+        # Replay: answered with the existing state, no second move.
+        status, body = self.call("POST", "/api/claims/1/request", {
+            "signature": base64.b64encode(SIG).decode(),
+        }, cookie=self.cookie)
+        self.assertEqual(status, 200)
+        self.assertFalse(body["transitioned"])
+        self.assertEqual(body["claim"]["state"], "CLAIM_REQUESTED")
+
+    def test_claim_request_bad_signature(self):
+        claims.create_claim("lg-test01", WALLET, 1, 54_000_000, "USDC",
+                            now=1_800_000_000)
+        bad = bytearray(SIG)
+        bad[0] ^= 1
+        status, _ = self.call("POST", "/api/claims/1/request", {
+            "signature": base64.b64encode(bytes(bad)).decode(),
+        }, cookie=self.cookie)
+        self.assertEqual(status, 400)
+
+
+if __name__ == "__main__":
+    unittest.main()

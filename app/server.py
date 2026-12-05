@@ -1,20 +1,72 @@
 #!/usr/bin/env python3
 """Fantasy Bags — HTTP server (Python 3.12 stdlib only, spec §7.1).
 
-Day-1 scaffold: serves the placeholder home page (with the CoinGecko
-attribution badge) and a health endpoint. Routing, pages and the game
-itself land per the day-by-day plan in the spec (§12).
+Day 1: placeholder home page (with the CoinGecko attribution badge)
+and a health endpoint. Day 2: Privy auth end-to-end — /api/config
+exposes the (public) Privy app ID, /api/auth/session verifies a
+Privy access token against the app JWKS and sets our signed session
+cookie, /api/me returns the session user. Day 3: leagues + entries
++ ledger — /leagues (list), /leagues/new (create), /league/<id>
+(lobby + Rules), /league/<id>/ledger (public ledger), and the JSON
+API behind them (/api/leagues, .../join, .../verify-entry,
+/api/claims/<id>/request).
 
 Run:  python3 -m app.server        (PORT env, default 8080)
 """
+import base64
 import json
 import os
+import re
+from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-STATIC_DIR = Path(__file__).parent / "static"
+from . import auth, cg_client, claims, leagues, ledger
+from .pages import render
 
-PLACEHOLDER_HTML = """<!DOCTYPE html>
+STATIC_DIR = Path(__file__).parent / "static"
+SECRETS_DIR = Path.home() / "workspace" / "longtail" / "fantasy-bags-secrets"
+APP_ID_FILE = Path.home() / "workspace" / "longtail" / "privy_app_id.txt"
+
+_JWKS = None
+_CG = None
+
+
+def cg():
+    """Lazy CoinGecko client (SOL price at league creation, §3.1)."""
+    global _CG
+    if _CG is None:
+        _CG = cg_client.CoinGeckoClient()
+    return _CG
+
+
+def sol_price_usd():
+    data = cg().simple_price(["solana"])
+    return float(data["solana"]["usd"])
+
+
+def privy_app_id():
+    env = os.environ.get("PRIVY_APP_ID", "").strip()
+    if env:
+        return env
+    try:
+        m = re.search(r":\s*([A-Za-z0-9]{16,})\s*$", APP_ID_FILE.read_text().splitlines()[0])
+        return m.group(1) if m else ""
+    except Exception:
+        return ""
+
+
+def privy_jwks():
+    global _JWKS
+    if _JWKS is None:
+        path = os.environ.get(
+            "PRIVY_JWKS_PATH", str(SECRETS_DIR / "privy_jwks.json")
+        )
+        _JWKS = auth.load_jwks(path)
+    return _JWKS
+
+
+HOME_HTML = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -28,31 +80,166 @@ PLACEHOLDER_HTML = """<!DOCTYPE html>
   <p class="tagline">Fantasy football, but you draft the market.
   Pick ten assets, lock the draft on Solana, and let real prices
   settle the season.</p>
-  <p class="status">Coming soon — the pitch is being marked out.</p>
+  <p><a href="/leagues">Browse leagues</a> ·
+     <a href="/leagues/new">Create a league</a></p>
+
+  <section id="auth-box" class="auth">
+    <h2>Sign in</h2>
+    <p id="auth-status" class="status">Checking sign-in state…</p>
+    <div id="auth-signed-out">
+      <form id="email-form">
+        <label>Email
+          <input type="email" id="email-input" required
+                 placeholder="you@example.com" autocomplete="email">
+        </label>
+        <button type="submit">Email me a code</button>
+      </form>
+      <form id="code-form" hidden>
+        <label>6-digit code
+          <input type="text" id="code-input" inputmode="numeric"
+                 autocomplete="one-time-code" required>
+        </label>
+        <button type="submit">Verify &amp; sign in</button>
+      </form>
+      <p class="or">or</p>
+      <button id="google-btn" type="button">Continue with Google</button>
+      <p class="fineprint">Sign-in is handled by Privy — an embedded
+      Solana wallet is created for you automatically. No seed phrase,
+      no browser extension.</p>
+    </div>
+    <div id="auth-signed-in" hidden>
+      <p>Signed in as <strong id="me-name"></strong></p>
+      <p class="fineprint">Wallet: <code id="me-wallet"></code></p>
+      <button id="signout-btn" type="button">Sign out</button>
+    </div>
+  </section>
+
   <footer>
     <span class="badge">Data by Coingecko API</span>
   </footer>
 </main>
+<script type="module" src="/static/privy.js"></script>
 </body>
 </html>
 """
 
+CONTENT_TYPES = {
+    ".css": "text/css",
+    ".js": "text/javascript",
+    ".html": "text/html; charset=utf-8",
+}
+
 
 class Handler(BaseHTTPRequestHandler):
+    # -- helpers ------------------------------------------------------
+    def _json(self, code, obj, extra_headers=None):
+        body = json.dumps(obj).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        for k, v in (extra_headers or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json_body(self):
+        length = int(self.headers.get("Content-Length") or 0)
+        if length <= 0:
+            return {}
+        try:
+            return json.loads(self.rfile.read(length).decode("utf-8"))
+        except Exception:
+            return {}
+
+    def _session(self):
+        cookie = SimpleCookie(self.headers.get("Cookie") or "")
+        morsel = cookie.get("fb_session")
+        if morsel is None:
+            return None
+        return auth.read_session_cookie(morsel.value)
+
+    def _session_user(self):
+        session = self._session()
+        if not session:
+            return None
+        return auth.get_user(session["sub"])
+
+    def _html(self, code, text):
+        body = text.encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _league_or_404(self, league_id):
+        league = leagues.get_league(league_id)
+        if league is None:
+            self.send_error(404)
+        return league
+
+    # -- routes -------------------------------------------------------
     def do_GET(self):
         if self.path == "/healthz":
-            body = json.dumps({"ok": True, "app": "fantasy-bags"}).encode()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._json(200, {"ok": True, "app": "fantasy-bags"})
+        elif self.path == "/api/config":
+            self._json(200, {"privy_app_id": privy_app_id()})
+        elif self.path == "/api/me":
+            session = self._session()
+            if not session:
+                self._json(401, {"error": "not signed in"})
+                return
+            user = auth.get_user(session["sub"])
+            if not user:
+                self._json(401, {"error": "unknown user"})
+                return
+            self._json(200, {"user": user})
+        elif self.path == "/leagues":
+            user = self._session_user()
+            all_leagues = leagues.list_leagues()
+            players = {lg["id"]: leagues.list_players(lg["id"])
+                       for lg in all_leagues}
+            accounts = {lg["id"]: ledger.pot_accounting(lg["id"])
+                        for lg in all_leagues}
+            self._html(200, render.leagues_page(all_leagues, players,
+                                                accounts, user))
+        elif self.path == "/leagues/new":
+            self._html(200, render.create_league_page(self._session_user()))
+        elif re.fullmatch(r"/league/[\w-]+/ledger", self.path):
+            league_id = self.path.split("/")[2]
+            league = self._league_or_404(league_id)
+            if league is None:
+                return
+            rows = ledger.list_rows(league_id)
+            accounting = ledger.pot_accounting(league_id)
+            league_claims = claims.list_claims(league_id=league_id)
+            self._html(200, render.ledger_page(
+                league, rows, accounting, league_claims,
+                self._session_user()))
+        elif re.fullmatch(r"/league/[\w-]+", self.path):
+            league_id = self.path.split("/")[2]
+            league = self._league_or_404(league_id)
+            if league is None:
+                return
+            players = leagues.list_players(league_id)
+            accounting = ledger.pot_accounting(league_id)
+            self._html(200, render.league_page(
+                league, players, accounting, self._session_user()))
+        elif re.fullmatch(r"/api/leagues/[\w-]+/ledger", self.path):
+            league_id = self.path.split("/")[3]
+            if self._league_or_404(league_id) is None:
+                return
+            self._json(200, {
+                "rows": ledger.list_rows(league_id),
+                "accounting": ledger.pot_accounting(league_id),
+                "claims": claims.list_claims(league_id=league_id),
+            })
         elif self.path.startswith("/static/"):
             name = self.path[len("/static/"):]
             f = STATIC_DIR / name
             if f.is_file() and ".." not in name:
                 body = f.read_bytes()
-                ctype = "text/css" if name.endswith(".css") else "text/plain"
+                ctype = CONTENT_TYPES.get(f.suffix, "text/plain")
                 self.send_response(200)
                 self.send_header("Content-Type", ctype)
                 self.send_header("Content-Length", str(len(body)))
@@ -61,12 +248,146 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_error(404)
         elif self.path == "/" or self.path == "":
-            body = PLACEHOLDER_HTML.encode()
+            body = HOME_HTML.encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        if self.path == "/api/auth/session":
+            data = self._read_json_body()
+            token = data.get("token") or ""
+            wallet = data.get("wallet") or None
+            if not token:
+                self._json(400, {"error": "token required"})
+                return
+            try:
+                token_claims = auth.verify_privy_token(
+                    token, privy_jwks(), privy_app_id()
+                )
+            except auth.AuthError as e:
+                self._json(401, {"error": f"token rejected: {e}"})
+                return
+            user = auth.upsert_user(token_claims["sub"], wallet)
+            cookie_value = auth.make_session_cookie(token_claims["sub"], user["wallet"])
+            self._json(
+                200,
+                {"user": user},
+                {
+                    "Set-Cookie": (
+                        f"fb_session={cookie_value}; Path=/; HttpOnly;"
+                        f" Max-Age={auth.SESSION_TTL_SECONDS}; SameSite=Lax"
+                    )
+                },
+            )
+        elif self.path == "/api/auth/logout":
+            self._json(
+                200,
+                {"ok": True},
+                {"Set-Cookie": "fb_session=; Path=/; HttpOnly; Max-Age=0"},
+            )
+        elif self.path == "/api/leagues":
+            user = self._session_user()
+            if not user:
+                self._json(401, {"error": "sign in first"})
+                return
+            if not user.get("wallet"):
+                self._json(400, {"error": "your account has no wallet yet"})
+                return
+            data = self._read_json_body()
+            try:
+                price = None
+                if (data.get("entry_asset") or "").upper() == "SOL":
+                    price = sol_price_usd()
+                league = leagues.create_league(
+                    creator_wallet=user["wallet"],
+                    name=data.get("name") or "",
+                    entry_amount=data.get("entry_amount"),
+                    entry_asset=data.get("entry_asset") or "NONE",
+                    max_players=int(data.get("max_players") or 8),
+                    draft_mode=data.get("draft_mode") or "live",
+                    season_group=data.get("season_group"),
+                    division=data.get("division"),
+                    private=bool(data.get("private")),
+                    sol_price_usd=price,
+                )
+            except (leagues.LeagueError, ledger.LedgerError) as e:
+                self._json(400, {"error": str(e)})
+                return
+            except Exception as e:
+                self._json(502, {"error": f"could not price SOL entry: {e}"})
+                return
+            self._json(201, {"league": league})
+        elif re.fullmatch(r"/api/leagues/[\w-]+/join", self.path):
+            user = self._session_user()
+            if not user or not user.get("wallet"):
+                self._json(401, {"error": "sign in first"})
+                return
+            league_id = self.path.split("/")[3]
+            data = self._read_json_body()
+            league = leagues.get_league(league_id)
+            if league is None:
+                self._json(404, {"error": "league not found"})
+                return
+            try:
+                if league["entry_asset"] == "NONE":
+                    entry = leagues.join_free(
+                        league_id, user["wallet"],
+                        invite_code=data.get("invite_code"))
+                    self._json(200, {"entry": entry})
+                else:
+                    instructions = leagues.payment_instructions(
+                        league_id, user["wallet"],
+                        invite_code=data.get("invite_code"))
+                    self._json(200, {"instructions": instructions})
+            except leagues.LeagueError as e:
+                self._json(400, {"error": str(e)})
+        elif re.fullmatch(r"/api/leagues/[\w-]+/verify-entry", self.path):
+            user = self._session_user()
+            if not user or not user.get("wallet"):
+                self._json(401, {"error": "sign in first"})
+                return
+            league_id = self.path.split("/")[3]
+            try:
+                entry = leagues.verify_and_record_entry(
+                    league_id, user["wallet"])
+            except leagues.LeagueError as e:
+                self._json(400, {"error": str(e)})
+                return
+            if entry is None:
+                self._json(404, {
+                    "error": "no verified payment found on chain yet — "
+                             "check the amount, memo and reference, then "
+                             "try again"})
+                return
+            self._json(200, {"entry": entry})
+        elif re.fullmatch(r"/api/claims/\d+/request", self.path):
+            user = self._session_user()
+            if not user or not user.get("wallet"):
+                self._json(401, {"error": "sign in first"})
+                return
+            claim_id = int(self.path.split("/")[3])
+            data = self._read_json_body()
+            try:
+                signature = base64.b64decode(data.get("signature") or "")
+            except Exception:
+                self._json(400, {"error": "signature must be base64"})
+                return
+            try:
+                claim, transitioned = claims.request_claim(
+                    claim_id, user["wallet"], signature)
+            except claims.ClaimError as e:
+                self._json(400, {"error": str(e)})
+                return
+            # Skeleton (Day 3): the state transition is the security
+            # boundary. The claim executor that instructs the sidecar
+            # transfer + confirms on chain lands with settlement
+            # (Day 6, §3.5 step 3).
+            self._json(200, {"claim": claim, "transitioned": transitioned})
         else:
             self.send_error(404)
 
@@ -77,7 +398,7 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     port = int(os.environ.get("PORT", "8080"))
     srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
-    print(f"fantasy-bags scaffold listening on :{port}")
+    print(f"fantasy-bags listening on :{port}")
     srv.serve_forever()
 
 
