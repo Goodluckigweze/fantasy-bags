@@ -137,6 +137,13 @@ class SidecarClient:
     def tx_status(self, signature):
         return self._call("GET", f"/tx-status?signature={signature}")
 
+    def mint_trophy(self, to, metadata):
+        """POST /mint-trophy (§6.3): Bubblegum cNFT when a Merkle
+        tree is configured, standard Token-Metadata NFT otherwise —
+        the sidecar reports which standard it used."""
+        return self._call("POST", "/mint-trophy",
+                          {"to": to, "metadata": metadata}, timeout=180)
+
 
 # --- read-only RPC (payment poller, §3.2 step 4) ---------------------------------
 

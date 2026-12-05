@@ -20,8 +20,9 @@ import re
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
-from . import auth, cg_client, claims, leagues, ledger
+from . import auth, cg_client, claims, draft, leagues, ledger
 from .pages import render
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -205,6 +206,56 @@ class Handler(BaseHTTPRequestHandler):
                                                 accounts, user))
         elif self.path == "/leagues/new":
             self._html(200, render.create_league_page(self._session_user()))
+        elif re.fullmatch(r"/league/[\w-]+/draft", self.path):
+            league_id = self.path.split("/")[2]
+            league = self._league_or_404(league_id)
+            if league is None:
+                return
+            self._html(200, render.draft_room_page(
+                league, self._session_user(), demo=draft.demo_mode()))
+        elif re.fullmatch(r"/league/[\w-]+/verify", self.path):
+            league_id = self.path.split("/")[2]
+            league = self._league_or_404(league_id)
+            if league is None:
+                return
+            try:
+                verification = draft.verify_draft(league_id)
+            except draft.DraftError as e:
+                self._json(400, {"error": str(e)})
+                return
+            self._html(200, render.verify_page(
+                league, verification, self._session_user()))
+        elif re.fullmatch(r"/api/leagues/[\w-]+/draft", urlparse(self.path).path):
+            league_id = self.path.split("/")[3]
+            if self._league_or_404(league_id) is None:
+                return
+            try:
+                state = draft.draft_state(league_id)
+            except draft.DraftError as e:
+                self._json(400, {"error": str(e)})
+                return
+            state["me"] = (self._session_user() or {}).get("wallet")
+            self._json(200, state)
+        elif re.fullmatch(r"/api/leagues/[\w-]+/catalog", urlparse(self.path).path):
+            league_id = self.path.split("/")[3]
+            if self._league_or_404(league_id) is None:
+                return
+            qs = parse_qs(urlparse(self.path).query)
+            assets = draft.available_assets(
+                league_id,
+                query=(qs.get("q") or [None])[0],
+                type_tag=(qs.get("type") or [None])[0],
+                limit=int((qs.get("limit") or ["100"])[0]))
+            self._json(200, {"assets": assets})
+        elif re.fullmatch(r"/api/leagues/[\w-]+/verify", self.path):
+            league_id = self.path.split("/")[3]
+            if self._league_or_404(league_id) is None:
+                return
+            try:
+                self._json(200, draft.verify_draft(league_id))
+            except draft.DraftError as e:
+                self._json(400, {"error": str(e)})
+                return
         elif re.fullmatch(r"/league/[\w-]+/ledger", self.path):
             league_id = self.path.split("/")[2]
             league = self._league_or_404(league_id)
@@ -365,6 +416,34 @@ class Handler(BaseHTTPRequestHandler):
                              "try again"})
                 return
             self._json(200, {"entry": entry})
+        elif re.fullmatch(r"/api/leagues/[\w-]+/draft/pick", self.path):
+            user = self._session_user()
+            if not user or not user.get("wallet"):
+                self._json(401, {"error": "sign in first"})
+                return
+            league_id = self.path.split("/")[3]
+            data = self._read_json_body()
+            try:
+                result = draft.make_pick(league_id, user["wallet"],
+                                         data.get("asset_key") or "")
+            except draft.DraftError as e:
+                self._json(400, {"error": str(e)})
+                return
+            self._json(200, {"pick": result})
+        elif re.fullmatch(r"/api/leagues/[\w-]+/draft/captain", self.path):
+            user = self._session_user()
+            if not user or not user.get("wallet"):
+                self._json(401, {"error": "sign in first"})
+                return
+            league_id = self.path.split("/")[3]
+            data = self._read_json_body()
+            try:
+                result = draft.set_captain(league_id, user["wallet"],
+                                           data.get("asset_key") or "")
+            except draft.DraftError as e:
+                self._json(400, {"error": str(e)})
+                return
+            self._json(200, {"captain": result})
         elif re.fullmatch(r"/api/claims/\d+/request", self.path):
             user = self._session_user()
             if not user or not user.get("wallet"):

@@ -10,6 +10,7 @@ Every screen that shows prices or price-derived numbers (pot,
 prizes) carries the "Data by Coingecko API" badge (§9.8).
 """
 import html
+import json
 import time
 
 from .. import claims as claims_mod
@@ -261,12 +262,108 @@ def league_page(league, players, accounting, user=None):
       <ul class="seats">{seats}</ul>
       {'<p class="fineprint">At 4+ players the split is: rake ' + ledger.format_amount(rake_ex, league['entry_asset']) + ', prizes ' + ' / '.join(ledger.format_amount(p, league['entry_asset']) for p in prize_ex) + f' {league["entry_asset"]} (shown for a ' + str(max(len(players), 4)) + '-player pot).</p>' if paid else ''}
       {join_panel}
+      {'<p><a class="button" href="/league/' + esc(league['id']) + '/draft">Enter the draft room</a></p>' if league['state'] == 'DRAFTING' else ''}
+      {'<p><a href="/league/' + esc(league['id']) + '/verify">Verify the draft lock</a></p>' if league['state'] in ('LIVE', 'SETTLING', 'SETTLED') else ''}
       <p><a href="/league/{esc(league['id'])}/ledger">Public ledger</a></p>
     </aside>
   </div>
   <script>window.FB_LEAGUE_ID = {esc(repr(league['id']))};</script>
 """
     return shell(league["name"], body, user)
+
+
+def draft_room_page(league, user=None, demo=False):
+    """The draft room (§9.3): desktop three columns — catalogue
+    (search + type filters) left, pick board centre, clock + my
+    bag right; mobile stacks clock/bag first, then catalogue,
+    then board (§9.0). Live state comes from the polling API
+    (2s, §9.3) via /static/draft.js."""
+    demo_label = ('<p class="demo-label">Demo league — accelerated'
+                  ' rounds</p>') if demo else ""
+    body = f"""
+  <h1>Draft room — {esc(league['name'])}</h1>
+  {demo_label}
+  <p class="meta">Snake draft · exclusive ownership — an asset
+  drafted by one player leaves the board for everyone · your
+  captain pick counts double. Prices below are for drafting;
+  the prices that settle are the snapshots taken at lock.</p>
+  <div class="draft-room">
+    <section class="draft-pool panel">
+      <h2>Available pool</h2>
+      <input type="search" id="pool-search" placeholder="Search the catalogue…">
+      <div class="chips" id="pool-chips">
+        <button type="button" data-type="" class="chip active">All</button>
+        <button type="button" data-type="crypto" class="chip">Crypto</button>
+        <button type="button" data-type="stock" class="chip">Stocks</button>
+        <button type="button" data-type="solana-token" class="chip">Solana tokens</button>
+      </div>
+      <ul id="pool-list" class="pool-list"><li>Loading the pool…</li></ul>
+    </section>
+    <section class="draft-board panel">
+      <h2>Pick board</h2>
+      <div id="board"><p>No picks yet.</p></div>
+    </section>
+    <aside class="draft-side panel">
+      <div id="clock-box">
+        <h2>On the clock</h2>
+        <p id="on-clock">—</p>
+        <p id="clock" class="clock">—</p>
+        <p id="draft-status" class="status"></p>
+      </div>
+      <h2>My bag</h2>
+      <ul id="my-bag" class="bag-list"><li>Nothing drafted yet.</li></ul>
+      <p class="fineprint">Tap one of your picks during the captain
+      window to make it your captain (double weight).</p>
+    </aside>
+  </div>
+  <p id="draft-error" class="status"></p>
+  <p><a href="/league/{esc(league['id'])}">Back to the league</a> ·
+     <a href="/league/{esc(league['id'])}/verify">Verify</a></p>
+  <script>window.FB_LEAGUE_ID = {esc(repr(league['id']))};</script>
+  <script type="module" src="/static/draft.js"></script>
+"""
+    return shell(f"Draft room — {league['name']}", body, user)
+
+
+def verify_page(league, verification, user=None):
+    """Ledger + Verify (§9.5): the draft-lock document, its hash,
+    the memo transaction, and the re-derivation result — the same
+    check anyone can run from the stored rows (§6.1)."""
+    if not verification.get("locked"):
+        body = f"""
+  <h1>Verify — {esc(league['name'])}</h1>
+  <p>This league's draft has not locked yet. When it does, the
+  draft document, its SHA-256 hash and the Solana memo transaction
+  committing it will appear here.</p>
+  <p><a href="/league/{esc(league['id'])}">Back to the league</a></p>
+"""
+        return shell(f"Verify — {league['name']}", body, user)
+    doc_json = esc(json.dumps(verification["document"], indent=2,
+                              sort_keys=True))
+    match = ("✓ the re-derived hash matches the committed hash"
+             if verification["hash_matches"] and verification["document_matches"]
+             else "✗ MISMATCH — the stored picks do not reproduce the"
+                  " committed hash")
+    body = f"""
+  <h1>Verify — {esc(league['name'])}</h1>
+  <p><strong>Draft lock:</strong> {match}.</p>
+  <dl class="verify">
+    <dt>Committed hash (SHA-256)</dt><dd><code>{esc(verification['committed_hash'])}</code></dd>
+    <dt>Re-derived hash</dt><dd><code>{esc(verification['derived_hash'])}</code></dd>
+    <dt>Memo transaction</dt>
+    <dd><a href="{esc(verification['explorer_url'])}">{esc(verification['memo_tx_sig'])}</a></dd>
+    <dt>Memo text</dt><dd><code>{esc(verification['memo_text'])}</code></dd>
+  </dl>
+  <h2>Hash it yourself</h2>
+  <p>Take the document below, save it as canonical JSON (keys
+  sorted, no whitespace, UTF-8), SHA-256 it, and compare with the
+  memo text in the transaction above. No trust in this server is
+  required.</p>
+  <pre class="doc">{doc_json}</pre>
+  <p><a href="/league/{esc(league['id'])}">Back to the league</a> ·
+     <a href="/league/{esc(league['id'])}/ledger">Public ledger</a></p>
+"""
+    return shell(f"Verify — {league['name']}", body, user)
 
 
 def ledger_page(league, rows, accounting, league_claims, user=None):
