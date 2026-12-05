@@ -541,6 +541,13 @@ def live_scores(league_id, client, db_path=None, now=None, prices=None):
     round_no = current_round_no(league, now=now)
     if round_no is None:
         raise LifecycleError(f"league is {league['state']}, not live")
+    # If the boundary settler has not yet chained the clock's
+    # round open (it runs every 60 s, §8.2), the latest round WITH
+    # an open snapshot is the live one — never score a round whose
+    # opening prices do not exist.
+    while round_no > 1 and not _snapshot_prices(
+            league_id, "OPEN", round_no, db_path=db_path):
+        round_no -= 1
     ensure_round_open(league, round_no, db_path=db_path, now=now)
     open_prices = _snapshot_prices(league_id, "OPEN", round_no,
                                    db_path=db_path)

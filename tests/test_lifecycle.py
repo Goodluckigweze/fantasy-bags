@@ -312,6 +312,16 @@ class TestLiveScoring(LifecycleTestCase):
         order = [s["wallet"] for s in payload["standings"]]
         self.assertEqual(order, [P1, P3, P4, P2])
 
+    def test_live_scores_fall_back_to_latest_open_round(self):
+        # Round 1 closed (round 2 chained open), round 2 not yet
+        # closed: at T0+150 the CLOCK says round 3, but round 3 has
+        # no open snapshot — the live table must stay on round 2,
+        # the latest round whose opening prices exist.
+        self.close(1)
+        payload = lifecycle.live_scores(self.league["id"], self.cg,
+                                        db_path=self.db_path, now=T0 + 150)
+        self.assertEqual(payload["round_no"], 2)
+
     def test_tick_uses_one_batched_call_set(self):
         result = jobs.live_tick(self.cg, db_path=self.db_path, now=T0 + 30)
         self.assertEqual(result["leagues"], 1)
