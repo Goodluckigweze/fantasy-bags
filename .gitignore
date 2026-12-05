@@ -1,0 +1,7 @@
+# Fantasy Bags — gitignore (spec §7.4)
+.env
+**/*keypair*.json
+data/
+node_modules/
+__pycache__/
+*.pyc
