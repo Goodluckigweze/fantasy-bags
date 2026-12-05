@@ -170,8 +170,11 @@ CREATE TABLE IF NOT EXISTS memo_commits (
     locked_at INTEGER NOT NULL
 );
 -- price_snapshots (§5.3, §8.1): one row per asset per snapshot.
--- Day 4 writes the round-1 OPEN snapshot at draft lock from the
--- catalogue; Day 5 replaces the source with the settlement ladder.
+-- Day 4 wrote the round-1 OPEN snapshot at draft lock from the
+-- catalogue; Day 5's ladder (app/snapshots.py) is the source:
+-- cross_check_usd stores the /coins/history figure alongside the
+-- ladder price, and dead marks the dead-pick fallback (§5.4).
+-- The two columns arrive via _migrate() for pre-Day-5 databases.
 CREATE TABLE IF NOT EXISTS price_snapshots (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     league_id TEXT NOT NULL,
@@ -183,7 +186,60 @@ CREATE TABLE IF NOT EXISTS price_snapshots (
     source_step TEXT,
     raw_hash TEXT,
     disputed INTEGER NOT NULL DEFAULT 0,
+    cross_check_usd REAL,
+    dead INTEGER NOT NULL DEFAULT 0,
     UNIQUE (league_id, phase, round_no, asset_key)
+);
+-- Day 5 (§8.1, §2.4): frozen round scores. One row per player per
+-- round, written once at round close by the boundary settler and
+-- never edited afterwards — the season standings are the sum of
+-- these rows. detail_json carries the per-pick price chain.
+CREATE TABLE IF NOT EXISTS scores (
+    league_id TEXT NOT NULL,
+    wallet TEXT NOT NULL,
+    round_no INTEGER NOT NULL,
+    score_pct REAL NOT NULL,
+    detail_json TEXT,
+    PRIMARY KEY (league_id, wallet, round_no)
+);
+-- Day 5 (§8.1, §2.2): the all-in boost. boosts records the round a
+-- boost was armed for; boost_used is the one-per-season guard.
+CREATE TABLE IF NOT EXISTS boosts (
+    league_id TEXT NOT NULL,
+    wallet TEXT NOT NULL,
+    round_no INTEGER NOT NULL,
+    armed_at INTEGER NOT NULL,
+    PRIMARY KEY (league_id, wallet, round_no)
+);
+CREATE TABLE IF NOT EXISTS boost_used (
+    league_id TEXT NOT NULL,
+    wallet TEXT NOT NULL,
+    PRIMARY KEY (league_id, wallet)
+);
+-- Day 5 (§2.4, §3.4): per-round lifecycle state. OPEN -> CLOSED,
+-- with PAUSED_DISPUTE when a close snapshot fails the §5.3
+-- cross-check — settlement never proceeds on a disputed price.
+CREATE TABLE IF NOT EXISTS round_states (
+    league_id TEXT NOT NULL,
+    round_no INTEGER NOT NULL,
+    state TEXT NOT NULL DEFAULT 'OPEN',
+    opened_at INTEGER,
+    closed_at INTEGER,
+    note TEXT,
+    PRIMARY KEY (league_id, round_no)
+);
+-- Day 5 (§8.2 live tick): provisional standings computed by the
+-- tick job from ONE batched price call set across all live
+-- leagues; the league home serves these while they are fresh.
+CREATE TABLE IF NOT EXISTS live_scores (
+    league_id TEXT NOT NULL,
+    wallet TEXT NOT NULL,
+    round_no INTEGER NOT NULL,
+    score_pct REAL NOT NULL,
+    bag_value_usd REAL,
+    detail_json TEXT,
+    computed_at INTEGER NOT NULL,
+    PRIMARY KEY (league_id, wallet, round_no)
 );
 -- trophies (§6.3, §8.1): one trophy per league, minted at
 -- settlement (Day 6); the Day-4 gate proves the mint path.
@@ -198,6 +254,21 @@ CREATE TABLE IF NOT EXISTS trophies (
 """
 
 
+def _migrate(conn):
+    """Column additions for databases created before Day 5 (the
+    CREATE TABLE IF NOT EXISTS above only shapes fresh files)."""
+    cols = {r["name"] for r in conn.execute(
+        "PRAGMA table_info(price_snapshots)").fetchall()}
+    if "cross_check_usd" not in cols:
+        conn.execute(
+            "ALTER TABLE price_snapshots ADD COLUMN cross_check_usd REAL")
+    if "dead" not in cols:
+        conn.execute(
+            "ALTER TABLE price_snapshots ADD COLUMN dead INTEGER"
+            " NOT NULL DEFAULT 0")
+    conn.commit()
+
+
 def db_path() -> Path:
     return Path(os.environ.get("FB_DB_PATH", str(DEFAULT_DB_PATH)))
 
@@ -209,4 +280,5 @@ def connect(path=None) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)
+    _migrate(conn)
     return conn

@@ -18,6 +18,69 @@ RAKE_NUM, RAKE_DEN = 10, 100  # 10% — §4.2, fixed, published
 PLACE_SHARES = ((60, 100), (30, 100), (10, 100))  # 1st / 2nd / 3rd
 
 
+# --- price maths (§2.2) ---------------------------------------------------
+# Pure functions over floats, deliberately separate from the integer
+# money math below: prices are floats by nature, prizes are not.
+# A bag is a list of entries {"return": r, "weight": w} where the
+# weight is in paper units — 1 per pick, 2 for the captain (§2.2),
+# so a league bag totals 11 units and a duel bag 5. The round score
+# is the weight-averaged return, in percent:
+#     score = (Σ w_i x r_i) / (Σ w_i) x 100
+# which for a league bag is exactly (Σ r_i + r_captain) / 11 x 100.
+
+def pick_return(open_price, close_price):
+    """One pick's return for a period: close/open - 1 (§2.2).
+    None when either price is missing or the open is not positive —
+    the caller resolves None through the dead-pick rule (§5.4)
+    before scoring, never by inventing a number here."""
+    if open_price is None or close_price is None:
+        return None
+    if open_price <= 0:
+        return None
+    return close_price / open_price - 1.0
+
+
+def bag_score(entries):
+    """Round score in percent for one bag (§2.2).
+
+    entries: [{"return": float, "weight": int}] with every return
+    already resolved (dead picks arrive as 0.0 via §5.4)."""
+    total_weight = sum(e["weight"] for e in entries)
+    if total_weight <= 0:
+        raise ValueError("a bag has no weight")
+    weighted = sum(e["weight"] * e["return"] for e in entries)
+    return weighted / total_weight * 100.0
+
+
+def bag_value_usd(entries):
+    """Current paper value of a bag: $1,000 per weight unit times
+    (1 + return), summed (§2.2 — an 11-unit league bag opens at
+    $11,000 of paper: 10 x $1,000 picks + the captain's extra
+    $1,000 of weight). entries carry "return" resolved as above."""
+    return sum(1000.0 * e["weight"] * (1.0 + e["return"]) for e in entries)
+
+
+def standings_groups(scores):
+    """Group wallets by final standing for the tie rule (§2.8).
+
+    scores: {wallet: cumulative_pct}. Returns a list of tied
+    groups, best first — [["A"], ["B", "C"]] means A won and B/C
+    tied. Equality is at 2 decimals, the published display
+    precision (§2.8). Within a group, wallets are ordered by their
+    unrounded score then wallet, so the order is deterministic.
+    This is the exact input shape prizes_for_standings() takes.
+    """
+    ordered = sorted(scores.items(), key=lambda kv: (-round(kv[1], 2),
+                                                      -kv[1], kv[0]))
+    groups = []
+    for wallet, score in ordered:
+        if groups and round(groups[-1][1], 2) == round(score, 2):
+            groups[-1][0].append(wallet)
+        else:
+            groups.append(([wallet], score))
+    return [g for g, _ in groups]
+
+
 def compute_split(pot_base, paid=True):
     """Split a pot into (rake, [1st, 2nd, 3rd]) in smallest units.
 

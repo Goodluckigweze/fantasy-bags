@@ -257,3 +257,45 @@ class CoinGeckoClient:
              "include_24hr_change": "true"},
             ttl=ttl,
         )
+
+    # -- settlement-grade endpoints (§5.2, §5.3) -----------------------
+    # Snapshot pulls are NEVER served from cache (ttl=0): a snapshot
+    # is one specific pull at one timestamp, archived raw by the
+    # caller (§5.5 — snapshots are immutable once stored).
+
+    def market_chart_range(self, coin_id, from_ts, to_ts):
+        """Hourly price points over [from_ts, to_ts] (§5.3 step 1)."""
+        return self.get(
+            f"/coins/{coin_id}/market_chart/range",
+            {"vs_currency": "usd", "from": int(from_ts), "to": int(to_ts)},
+            ttl=0,
+        )
+
+    def coin_history(self, coin_id, date_str):
+        """Daily figure for a UTC date, dd-mm-yyyy (§5.3 cross-check)."""
+        return self.get(
+            f"/coins/{coin_id}/history", {"date": date_str}, ttl=0)
+
+    def onchain_token_pools(self, address, page=1):
+        """Pools for a Solana token, best first (§5.3 sol: ladder)."""
+        return self.get(
+            f"/onchain/networks/solana/tokens/{address}/pools",
+            {"page": page}, ttl=0)
+
+    def onchain_pool_ohlcv_day(self, pool_address, before_ts=None, limit=100):
+        """Daily OHLCV candles for a pool (§5.3 sol: settlement)."""
+        params = {"aggregate": 1, "limit": int(limit)}
+        if before_ts is not None:
+            params["before_timestamp"] = int(before_ts)
+        return self.get(
+            f"/onchain/networks/solana/pools/{pool_address}/ohlcv/day",
+            params, ttl=0)
+
+    def onchain_token_price(self, addresses, ttl=TTL_LIVE_PRICE):
+        """Batched current prices for Solana mints (<=30 per call,
+        §5.2 live ticks). Returns the raw response; callers read
+        data.attributes.token_prices."""
+        joined = ",".join(addresses[:30])
+        return self.get(
+            f"/onchain/simple/networks/solana/token_price/{joined}",
+            ttl=ttl)
