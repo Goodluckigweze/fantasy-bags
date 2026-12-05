@@ -70,21 +70,31 @@ if [ ! -s "$SECRETS_DIR/privy_jwks.json" ]; then
 fi
 
 # --- 6. Start the services (pidfile-guarded) -----------------------------
+# Services launch directly from this shell (no subshell, no cd): both
+# resolve their files from their own locations (the app from __file__,
+# the sidecar's modules from its script dir; keypair paths in env.sh
+# are absolute), and the app expects the repo root as cwd, which is
+# where this script runs. A `cd && cmd &` list would record the list's
+# pid instead of the service's and leave the launching subshell
+# waiting on the service at exit — so: plain nohup + disown, and $!
+# is exactly the service pid.
 start_service() {
-  local name="$1" pidfile="$2" logfile="$3" workdir="$4"
-  shift 4
+  local name="$1" pidfile="$2" logfile="$3"
+  shift 3
   if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
     echo "==> $name already running (pid $(cat "$pidfile"))."
     return 0
   fi
-  (cd "$workdir" && nohup "$@" >>"$logfile" 2>&1 & echo $! >"$pidfile")
+  nohup "$@" >>"$logfile" 2>&1 </dev/null &
+  echo $! >"$pidfile"
+  disown 2>/dev/null || true
   echo "==> $name started (pid $(cat "$pidfile"), log: $logfile)."
 }
 
 start_service "sidecar" "$RUN_DIR/sidecar.pid" "$LOG_DIR/sidecar.log" \
-  "$ROOT/solana-sidecar" node index.js
+  node "$ROOT/solana-sidecar/index.js"
 start_service "app server" "$RUN_DIR/app.pid" "$LOG_DIR/app.log" \
-  "$ROOT" python3 -m app.server
+  python3 -m app.server
 
 # --- 7. Wait for health ---------------------------------------------------
 wait_for() {
