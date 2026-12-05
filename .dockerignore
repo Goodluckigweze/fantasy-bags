@@ -1,0 +1,10 @@
+.git
+.env
+**/*keypair*.json
+data/
+node_modules/
+solana-sidecar/
+__pycache__/
+*.pyc
+tests/
+scripts/

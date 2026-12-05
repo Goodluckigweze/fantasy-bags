@@ -1,0 +1,16 @@
+# Fantasy Bags — Render blueprint (builder's choice, spec §7.6).
+# Free web service, deploys from the GitHub repo, HTTPS included.
+# The app is Python 3.12 stdlib only: no dependencies to install.
+services:
+  - type: web
+    name: fantasy-bags
+    runtime: python
+    plan: free
+    buildCommand: echo "stdlib only - nothing to build"
+    startCommand: python3 -m app.server
+    healthCheckPath: /healthz
+    envVars:
+      - key: SOLANA_CLUSTER
+        value: devnet
+      - key: DEMO_MODE
+        value: "0"
