@@ -65,10 +65,21 @@ B. **Privy config toggles** unverifiable from this egress (api.privy.io unreacha
    auth.privy.io reachable). Email+Google / Solana-embedded settings stand as the user
    set them on 2026-12-04. Remaining dashboard item (user, later): allowed domains once
    a stable public URL exists.
-C. **Deployment smoke test**: local serving proven, but the Cloudflare quick-tunnel step
-   was refused by platform safety policy and was not retried or routed around. §7.6
-   builder's-choice log not yet updated — hosting route to be settled by the parent via
-   an approved platform deploy path.
+C. **Deployment smoke test** — ⏳ **ROUTE DECIDED 2026-12-05; execution handed to a
+   parent browser run.** Local serving proven, but the Cloudflare quick-tunnel step
+   was refused by platform safety policy and was not retried or routed around.
+   §7.6 builder's-choice log is now filled: **Render (free web service)** is the chosen
+   platform (no credit card, deploys from GitHub, HTTPS included; 15-min idle
+   spin-down with a ~13 s cold start for a dependency-free app is the accepted
+   trade-off — Koyeb/Railway/Fly.io rejected, reasons in §7.6). Deploy artifacts are
+   committed in the repo (`render.yaml` blueprint + portable `Dockerfile` fallback),
+   and the local repo is committed and push-ready (2 commits, safety-swept — see the
+   Day-1 addendum in the run log). What remains needs the user's signed-in browser
+   session, which only the parent agent can drive: (1) create the public GitHub repo
+   `Goodluckigweze/fantasy-bags` and push; (2) sign in to Render with GitHub OAuth
+   and create the web service from the repo (the blueprint pre-fills everything);
+   (3) first deploy. The public URL and repo link get recorded here when that run
+   completes; only then is Blocked C fully resolved.
 
 ## Net
 
