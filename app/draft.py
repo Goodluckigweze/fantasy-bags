@@ -38,6 +38,7 @@ import hashlib
 import json
 import os
 import time
+import traceback
 from pathlib import Path
 
 from . import db as dbmod
@@ -572,7 +573,13 @@ def _opening_snapshot(league_id, picks, db_path, now, cg_client=None):
                 cg_client, league_id, "OPEN", 1, now, db_path=db_path)
             return snap["raw_hash"], snap["prices"]
         except Exception:
-            pass  # fall through to the catalogue source below
+            # Fall through to the catalogue source below — but
+            # never silently. An unlogged ladder failure (API down,
+            # or a client bug such as the cross-thread connection
+            # error) is indistinguishable from the ladder having
+            # priced the snapshot, and the fallback rows would
+            # blame the ladder's absence without saying why.
+            traceback.print_exc()
     conn = dbmod.connect(db_path)
     prices = {}
     for p in picks:

@@ -424,10 +424,18 @@ def db_path() -> Path:
     return Path(os.environ.get("FB_DB_PATH", str(DEFAULT_DB_PATH)))
 
 
-def connect(path=None) -> sqlite3.Connection:
+def connect(path=None, check_same_thread=True) -> sqlite3.Connection:
+    # check_same_thread stays at sqlite3's default (True) for every
+    # caller except the one documented opt-in: the process-wide
+    # CoinGecko client (app/cg_client.py) passes False because the
+    # ThreadingHTTPServer uses its connection from request threads
+    # other than the one that created it — safe there only because
+    # the client serializes every use of that connection through
+    # its own lock.
     p = Path(path) if path else db_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(str(p), timeout=30)
+    conn = sqlite3.connect(str(p), timeout=30,
+                           check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL")
     conn.executescript(SCHEMA)

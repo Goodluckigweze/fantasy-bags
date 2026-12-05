@@ -1,6 +1,7 @@
 """Tests: cg_client cache, rate limiter, 429 backoff, call counter (§5.1/§5.5)."""
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -69,6 +70,42 @@ class TestCache(ClientTestCase):
         method, url, headers = t.calls[0]
         self.assertTrue(url.startswith("https://pro-api.coingecko.com/api/v3/ping"))
         self.assertEqual(headers.get("x-cg-pro-api-key"), "test-key")
+
+
+class TestCrossThread(ClientTestCase):
+    def test_client_built_in_one_thread_serves_range_call_from_another(self):
+        """Regression: the server's CoinGecko client is process-wide
+        (app/server.py cg()) — built on whichever thread asks first,
+        then called from other request threads of the
+        ThreadingHTTPServer. Its SQLite cache connection must work
+        from a thread that did not create it. Before the fix, the
+        first cache read on the foreign thread raised
+        sqlite3.ProgrammingError before any HTTP fetch, and the
+        draft-lock snapshot silently fell back to catalogue prices
+        for the whole OPEN snapshot."""
+        payload = {
+            "prices": [[1700000000000, 100.0], [1700003600000, 101.5]],
+            "market_caps": [],
+            "total_volumes": [],
+        }
+        t = FakeTransport([ok(payload)])
+        c = self.make_client(t)  # built on this (main) thread
+        result, errors = {}, []
+
+        def call():
+            try:
+                result["data"] = c.market_chart_range(
+                    "bitcoin", 1700000000, 1700003600)
+            except Exception as e:
+                errors.append(e)
+
+        worker = threading.Thread(target=call)
+        worker.start()
+        worker.join(timeout=10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(result["data"], payload)
+        self.assertEqual(len(t.calls), 1)
 
 
 class TestBackoff(ClientTestCase):
