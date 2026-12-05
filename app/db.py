@@ -123,6 +123,78 @@ CREATE TABLE IF NOT EXISTS claims (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_claims_once
     ON claims (league_id, wallet);
+-- Day 4 (§8.1, §2.3, §6.1): the draft engine's tables.
+-- picks: one row per drafted asset. The UNIQUE(league_id, asset_key)
+-- index is the transactional backbone of EXCLUSIVE OWNERSHIP (§2.3):
+-- two concurrent picks of the same asset cannot both land. After
+-- draft lock the data layer write-locks this table (§6.1) — the
+-- memo_commits row is the lock; transfers (Day 7) insert NEW rows
+-- with active_from_round=3 instead of editing history.
+CREATE TABLE IF NOT EXISTS picks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    league_id TEXT NOT NULL,
+    wallet TEXT NOT NULL,
+    asset_key TEXT NOT NULL,
+    pick_order INTEGER NOT NULL,
+    drafted_at INTEGER NOT NULL,
+    auto_picked INTEGER NOT NULL DEFAULT 0,
+    is_captain INTEGER NOT NULL DEFAULT 0,
+    active_from_round INTEGER NOT NULL DEFAULT 1,
+    active_to_round INTEGER,
+    UNIQUE (league_id, asset_key),
+    UNIQUE (league_id, pick_order)
+);
+-- drafts: the engine's per-league state machine (RUNNING ->
+-- CAPTAIN -> LOCKED; duels skip CAPTAIN). order_json is the seeded,
+-- recorded pick order (seat numbers in pick sequence, §2.3);
+-- turn_deadline / captain_deadline are epoch seconds.
+CREATE TABLE IF NOT EXISTS drafts (
+    league_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL DEFAULT 'RUNNING',
+    seed TEXT NOT NULL,
+    order_json TEXT NOT NULL,
+    current_pick INTEGER NOT NULL DEFAULT 0,
+    turn_deadline INTEGER,
+    captain_deadline INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+-- memo_commits (§6.1, §8.1): the draft-lock commitment. doc_json is
+-- the full canonical document; doc_hash is its SHA-256; the memo
+-- text on chain is "FB:v1:<league_id>:<doc_hash>".
+CREATE TABLE IF NOT EXISTS memo_commits (
+    league_id TEXT PRIMARY KEY,
+    doc_hash TEXT NOT NULL,
+    doc_json TEXT NOT NULL,
+    memo_tx_sig TEXT NOT NULL,
+    locked_at INTEGER NOT NULL
+);
+-- price_snapshots (§5.3, §8.1): one row per asset per snapshot.
+-- Day 4 writes the round-1 OPEN snapshot at draft lock from the
+-- catalogue; Day 5 replaces the source with the settlement ladder.
+CREATE TABLE IF NOT EXISTS price_snapshots (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    league_id TEXT NOT NULL,
+    phase TEXT NOT NULL,
+    round_no INTEGER NOT NULL,
+    ts INTEGER NOT NULL,
+    asset_key TEXT NOT NULL,
+    price_usd REAL,
+    source_step TEXT,
+    raw_hash TEXT,
+    disputed INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (league_id, phase, round_no, asset_key)
+);
+-- trophies (§6.3, §8.1): one trophy per league, minted at
+-- settlement (Day 6); the Day-4 gate proves the mint path.
+CREATE TABLE IF NOT EXISTS trophies (
+    league_id TEXT PRIMARY KEY,
+    winner_wallet TEXT NOT NULL,
+    mint_tx_sig TEXT,
+    asset_id TEXT,
+    standard TEXT,
+    created_at INTEGER NOT NULL
+);
 """
 
 
