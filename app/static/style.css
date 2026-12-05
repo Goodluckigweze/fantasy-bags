@@ -1,18 +1,46 @@
-/* Fantasy Bags — styles (spec §9; the Day-8 polish pass is the
-   middle of this file; the Day-9 design pass — theme variables,
-   light theme, hero — is the final section).
+/* Fantasy Bags styles (spec §9; the Day-8 polish pass is the
+   middle of this file; the Day-9 design pass, theme variables,
+   light theme, hero, is the final section).
 
    Every colour below reads from a custom property. The dark
    theme is the default (:root); [data-theme="light"] on <html>
    swaps the whole palette. The saved choice is applied before
    first paint by the inline bootstrap in the page <head> and
-   flipped by /static/theme.js. */
+   flipped by /static/theme.js.
+
+   Day-10 design pass: real webfonts (Inter for UI text,
+   Space Grotesk for display), self-hosted as variable woff2
+   under /static/fonts/ with the system stack as fallback; one
+   radius scale; layered card surfaces; a quiet radial glow in
+   the hero only; stroke-style SVG icons throughout. */
+
+/* Self-hosted variable fonts (latin subsets). Inter carries
+   weights 400 to 700, Space Grotesk 600 to 700. If a file
+   fails to load the stacks below fall back to system fonts
+   and the pages are unchanged in structure. */
+@font-face {
+  font-family: "Inter";
+  src: url("/static/fonts/inter-var.woff2") format("woff2");
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Space Grotesk";
+  src: url("/static/fonts/space-grotesk-var.woff2") format("woff2");
+  font-weight: 600 700;
+  font-style: normal;
+  font-display: swap;
+}
 :root {
+  --radius-1: 6px;
+  --radius-2: 10px;
+  --radius-3: 14px;
   --bg: #0b0f14;
   --surface: #10161d;
   --surface-hover: #18222d;
-  --border: #22303f;
-  --border-strong: #2c3e50;
+  --border: #202d3b;
+  --border-strong: #2b3d4f;
   --text: #e8eef4;
   --muted: #b9c7d4;
   --faint: #8fa3b5;
@@ -31,7 +59,9 @@
   --badge-bg: #14202e;
   --badge-border: #3d5a80;
   --badge-text: #a8c5e0;
-  --shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 12px 32px rgba(0, 0, 0, 0.4);
+  --card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  --glow: rgba(159, 211, 86, 0.08);
   --focus: #9fd356;
 }
 [data-theme="light"] {
@@ -41,8 +71,8 @@
   --bg: #f5f6f1;
   --surface: #ffffff;
   --surface-hover: #eef3e4;
-  --border: #dfe4d8;
-  --border-strong: #bfcbb4;
+  --border: #e3e8db;
+  --border-strong: #c3d0b6;
   --text: #182230;
   --muted: #4d5d6e;
   --faint: #67798a;
@@ -61,13 +91,34 @@
   --badge-bg: #e9f1f9;
   --badge-border: #b7cfe6;
   --badge-text: #2c5a8c;
-  --shadow: 0 8px 22px rgba(24, 34, 48, 0.14);
+  --shadow: 0 1px 2px rgba(24, 34, 48, 0.05), 0 12px 32px rgba(24, 34, 48, 0.1);
+  --card-inset: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  --glow: rgba(67, 122, 16, 0.07);
   --focus: #437a10;
 }
 * { box-sizing: border-box; }
 body {
-  margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  margin: 0;
+  font-family: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
+  line-height: 1.55;
   background: var(--bg); color: var(--text);
+}
+/* Display type: Space Grotesk for headings and the wordmark,
+   slightly tightened; Inter everywhere else. Numbers that
+   must line up (scores, prices, standings) use tabular
+   figures. */
+h1, h2, h3, .topbar .brand {
+  font-family: "Space Grotesk", "Inter", system-ui, sans-serif;
+  letter-spacing: -0.015em;
+}
+h2 { font-size: 1.45rem; }
+h3 { font-size: 1.1rem; }
+code, pre {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+table.standings, table.bag-table, table.ledger, .standing-card,
+.clock, .sample-list, .sample-ranks, .pool-price {
+  font-feature-settings: "tnum" 1;
 }
 .wrap { max-width: 720px; margin: 0 auto; padding: 3rem 1.25rem; }
 h1 { font-size: 2.4rem; margin: 0 0 0.5rem; }
@@ -92,7 +143,7 @@ h1 { font-size: 2.4rem; margin: 0 0 0.5rem; }
 a { color: var(--accent); }
 .button, button {
   display: inline-block; background: var(--btn-bg); color: var(--text);
-  border: 1px solid var(--border-strong); border-radius: 8px; padding: 0.5rem 0.9rem;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-2); padding: 0.5rem 0.9rem;
   cursor: pointer; text-decoration: none; font-size: 0.95rem; font-family: inherit;
 }
 .meta { color: var(--muted); }
@@ -101,22 +152,23 @@ a { color: var(--accent); }
   margin-top: 1rem;
 }
 .card {
-  border: 1px solid var(--border); border-radius: 12px; padding: 1rem;
-  background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius-3); padding: 1rem;
+  background: var(--surface); box-shadow: var(--card-inset);
 }
 .card h3 { margin-top: 0; }
 .form label { display: block; margin: 0.8rem 0; }
 .form input, .form select {
   display: block; margin-top: 0.3rem; padding: 0.5rem; width: 100%;
   max-width: 420px; background: var(--surface); color: var(--text);
-  border: 1px solid var(--border-strong); border-radius: 8px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-2);
 }
 .form label.check input { display: inline; width: auto; }
 .fineprint { color: var(--faint); font-size: 0.88rem; line-height: 1.45; }
 .lobby { display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem; }
 .lobby-side {
-  border: 1px solid var(--border); border-radius: 12px; padding: 1rem;
-  background: var(--surface); position: sticky; top: 1rem; align-self: start;
+  border: 1px solid var(--border); border-radius: var(--radius-3); padding: 1rem;
+  background: var(--surface); box-shadow: var(--card-inset);
+  position: sticky; top: 1rem; align-self: start;
 }
 .rules li { margin: 0.55rem 0; line-height: 1.5; }
 .seats { list-style: none; padding: 0; }
@@ -133,8 +185,8 @@ code { word-break: break-all; }
   align-items: start; margin-top: 1rem;
 }
 .panel {
-  border: 1px solid var(--border); border-radius: 12px; padding: 1rem;
-  background: var(--surface);
+  border: 1px solid var(--border); border-radius: var(--radius-3); padding: 1rem;
+  background: var(--surface); box-shadow: var(--card-inset);
 }
 .draft-side { position: sticky; top: 1rem; }
 .clock { font-size: 2rem; font-weight: 700; margin: 0.3rem 0; }
@@ -150,14 +202,14 @@ code { word-break: break-all; }
 .pool-name img { vertical-align: -3px; border-radius: 50%; }
 .pool-price { color: var(--muted); white-space: nowrap; }
 .thin {
-  border: 1px solid var(--gold-border); color: var(--gold); border-radius: 6px;
+  border: 1px solid var(--gold-border); color: var(--gold); border-radius: var(--radius-1);
   font-size: 0.72rem; padding: 0.05rem 0.35rem; margin-left: 0.4rem;
 }
 .chips { display: flex; gap: 0.4rem; flex-wrap: wrap; margin: 0.5rem 0; }
 .chip.active { border-color: var(--accent); color: var(--accent); }
 #pool-search {
   width: 100%; padding: 0.5rem; background: var(--input-bg); color: var(--text);
-  border: 1px solid var(--border-strong); border-radius: 8px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-2);
 }
 .board-round { margin: 0.3rem 0 0.8rem; padding-left: 1.4rem; }
 .board-round li { margin: 0.25rem 0; }
@@ -165,7 +217,7 @@ code { word-break: break-all; }
 dl.verify dt { font-weight: 700; margin-top: 0.8rem; }
 dl.verify dd { margin: 0.2rem 0 0; }
 pre.doc {
-  background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-3);
   padding: 1rem; overflow-x: auto; font-size: 0.8rem; line-height: 1.45;
 }
 @media (max-width: 1023px) {
@@ -197,31 +249,31 @@ table.bag-table th, table.bag-table td {
 }
 .standing-cards { display: none; }
 .standing-card {
-  border: 1px solid var(--border); border-radius: 12px; padding: 0.8rem 1rem;
-  background: var(--surface); margin: 0.6rem 0;
+  border: 1px solid var(--border); border-radius: var(--radius-3); padding: 0.8rem 1rem;
+  background: var(--surface); box-shadow: var(--card-inset); margin: 0.6rem 0;
 }
 .standing-card p { margin: 0.25rem 0; }
 .bag-drill { margin: 0.5rem 0; }
 .bag-drill summary { cursor: pointer; color: var(--muted); }
 .cap-chip, .boost-chip {
-  border: 1px solid var(--accent); color: var(--accent); border-radius: 6px;
+  border: 1px solid var(--accent); color: var(--accent); border-radius: var(--radius-1);
   font-size: 0.72rem; padding: 0.05rem 0.35rem; margin-left: 0.4rem;
   white-space: nowrap;
 }
 .boost-chip { border-color: var(--gold); color: var(--gold); }
 .dead-chip {
-  border: 1px solid var(--danger-border); color: var(--danger); border-radius: 6px;
+  border: 1px solid var(--danger-border); color: var(--danger); border-radius: var(--radius-1);
   font-size: 0.72rem; padding: 0.05rem 0.35rem; margin-left: 0.4rem;
   white-space: nowrap;
 }
 .stale-chip {
-  border: 1px solid var(--stale-border); color: var(--faint); border-radius: 6px;
+  border: 1px solid var(--stale-border); color: var(--faint); border-radius: var(--radius-1);
   font-size: 0.72rem; padding: 0.05rem 0.35rem; margin-left: 0.4rem;
   white-space: nowrap;
 }
 .dispute-banner {
   border: 1px solid var(--danger-border); background: var(--danger-bg); color: var(--danger-text);
-  border-radius: 12px; padding: 0.8rem 1rem; line-height: 1.45;
+  border-radius: var(--radius-3); padding: 0.8rem 1rem; line-height: 1.45;
 }
 .boost-btn { margin: 0.3rem 0.4rem 0.3rem 0; }
 .boost-btn:disabled { opacity: 0.45; cursor: default; }
@@ -263,7 +315,7 @@ table.bag-table th, table.bag-table td {
 .feed-panel .form textarea {
   display: block; margin-top: 0.3rem; padding: 0.5rem; width: 100%;
   background: var(--input-bg); color: var(--text); border: 1px solid var(--border-strong);
-  border-radius: 8px; font: inherit; resize: vertical;
+  border-radius: var(--radius-2); font: inherit; resize: vertical;
 }
 @media (max-width: 1023px) {
   /* Tablet (§9.0): mobile stacking, desktop table columns
@@ -308,7 +360,7 @@ button:disabled:hover { border-color: var(--border-strong); filter: none; }
 }
 .card:hover {
   transform: translateY(-2px); border-color: var(--border-strong);
-  box-shadow: var(--shadow);
+  box-shadow: var(--card-inset), var(--shadow);
 }
 table.standings tbody tr:hover, table.bag-table tbody tr:hover,
 table.ledger tbody tr:hover { background: var(--surface-hover); }
@@ -328,17 +380,24 @@ select:focus-visible, textarea:focus-visible, summary:focus-visible {
   color: var(--text); font-size: 0.88rem;
 }
 .theme-toggle:hover { border-color: var(--accent); color: var(--accent); }
-.theme-toggle .theme-icon { font-size: 0.95rem; line-height: 1; }
+.theme-toggle .theme-icon { display: inline-flex; line-height: 0; }
+.theme-toggle .theme-icon svg { width: 16px; height: 16px; }
+.theme-toggle .icon-moon { display: none; }
+[data-theme="light"] .theme-toggle .icon-sun { display: none; }
+[data-theme="light"] .theme-toggle .icon-moon { display: inline-flex; }
 
 /* Homepage hero: the lockup, the pitch, real CTAs, and a
    static sample of the game built from the same card styles
    as the live league screens. */
-.hero { padding-top: 0.5rem; }
+.hero {
+  padding-top: 0.5rem;
+  background: radial-gradient(620px 300px at 16% -60px, var(--glow), transparent 70%);
+}
 .hero-lockup { display: flex; align-items: center; gap: 0.85rem; }
 .hero-lockup .brand-mark { width: 54px; height: 54px; }
 .hero-lockup h1 { margin: 0; }
 .hero-ctas { display: flex; gap: 0.7rem; flex-wrap: wrap; margin: 1.3rem 0 1.8rem; }
-.hero-ctas .button { padding: 0.65rem 1.2rem; font-size: 1rem; border-radius: 10px; }
+.hero-ctas .button { padding: 0.65rem 1.2rem; font-size: 1rem; border-radius: var(--radius-2); }
 .hero-sample {
   display: grid; grid-template-columns: 1.15fr 1fr; gap: 1rem;
   margin-bottom: 2rem; align-items: start;
@@ -360,8 +419,9 @@ select:focus-visible, textarea:focus-visible, summary:focus-visible {
 /* The sign-in block becomes a card like everything else; its
    ids and structure are Privy's contract and do not change. */
 .auth {
-  border: 1px solid var(--border); border-radius: 12px;
-  background: var(--surface); padding: 1.25rem 1.25rem 1.4rem;
+  border: 1px solid var(--border); border-radius: var(--radius-3);
+  background: var(--surface); box-shadow: var(--card-inset);
+  padding: 1.25rem 1.25rem 1.4rem;
   margin-top: 0.5rem;
 }
 .auth h2 { margin-top: 0; }
@@ -370,6 +430,12 @@ select:focus-visible, textarea:focus-visible, summary:focus-visible {
 .auth input {
   display: block; margin-top: 0.3rem; padding: 0.5rem; width: 100%;
   max-width: 420px; background: var(--input-bg); color: var(--text);
-  border: 1px solid var(--border-strong); border-radius: 8px;
+  border: 1px solid var(--border-strong); border-radius: var(--radius-2);
 }
 .auth .or { color: var(--muted); margin: 0.8rem 0; }
+
+/* Verify page check marks: stroke icons from the same family
+   as the toggle icons, coloured by outcome. */
+.check-icon { width: 18px; height: 18px; vertical-align: -3px; }
+.check-icon.ok { color: var(--accent); }
+.check-icon.bad { color: var(--danger); }
