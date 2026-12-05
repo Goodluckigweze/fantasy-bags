@@ -11,11 +11,14 @@ change a pick after the lock, and anybody can re-derive the result.
 CoinGecko API (see the endpoint table in the full README, landing
 with the build).
 
-> Status: Day-1 scaffold (Dec 5, 2026). The full README — quickstart,
-> endpoint table, snapshot ladder, money rules, live-demo link and
-> the devnet honesty statement (spec §10.3) — lands on Day 10
-> (Dec 14). Build spec: `fantasy_bags_v2_SPEC.md` (kept with the
-> project, published with the final repo).
+> Status: Day-3 build (Dec 7, 2026) — leagues, entries and the
+> public ledger are in: create a league, pay the entry on devnet,
+> and the payment is verified on chain before a seat exists.
+> Winners claim their own prizes (30-day window, Directive 7). The full README — quickstart, endpoint table,
+> snapshot ladder, money rules, live-demo link and the devnet
+> honesty statement (spec §10.3) — lands on Day 10 (Dec 14).
+> Build spec: `fantasy_bags_v2_SPEC.md` (kept with the project,
+> published with the final repo).
 
 ## Quickstart (scaffold)
 
