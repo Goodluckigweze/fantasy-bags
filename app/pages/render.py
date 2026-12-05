@@ -125,7 +125,6 @@ def leagues_page(leagues, players_by_league, accounting_by_league, user=None,
       <p><a href="/league/{esc(lg['id'])}">Open league</a> ·
          <a href="/league/{esc(lg['id'])}/ledger">Ledger</a></p>
     </article>""")
-    activity = ""
     if events:
         items = "".join(
             f'<li><a href="/league/{esc(e["league_id"])}">'
@@ -134,7 +133,10 @@ def leagues_page(leagues, players_by_league, accounting_by_league, user=None,
             f'{time.strftime("%b %d, %H:%M", time.gmtime(e["created_at"]))}'
             f' UTC</span></li>'
             for e in events)
-        activity = f"""
+    else:
+        items = ("<li>No activity yet — the first league's story "
+                 "will appear here.</li>")
+    activity = f"""
   <section class="panel">
     <h2>Latest activity</h2>
     <ul class="seats">{items}</ul>
@@ -1203,15 +1205,17 @@ def player_page(profile, user=None):
     mine = bool(user and user.get("wallet") == wallet)
     name = profile.get("display_name") or _short_wallet(wallet)
     current = profile.get("current_division")
-    current_line = ""
     if current:
         when = " (from next season)" if current["next_season"] else ""
         current_line = (f'<p class="meta">Plays in '
                         f'{esc(current["season_group"])}'
                         f'{division_badge(current["division"])}{when}</p>')
+    else:
+        current_line = ('<p class="meta">Not placed in a division '
+                        'yet — finish a season in a division group '
+                        'to earn your standing.</p>')
     record = profile["duel_record"]
     claimable = profile.get("claims_claimable") or []
-    waiting = ""
     if claimable:
         items = []
         for c in claimable:
@@ -1237,8 +1241,13 @@ def player_page(profile, user=None):
      '<script type="module" src="/static/claim.js"></script>'
      if mine else ''}
   </section>"""
+    else:
+        waiting = f"""
+  <section class="panel">
+    <h2>Prizes waiting for {'you' if mine else 'this player'}</h2>
+    <p>No prizes waiting.</p>
+  </section>"""
     claimed = profile.get("claims_claimed") or []
-    claimed_block = ""
     if claimed:
         items = "".join(
             f'<li><a href="/league/{esc(c["league_id"])}">'
@@ -1253,8 +1262,13 @@ def player_page(profile, user=None):
     <h2>Prizes claimed</h2>
     <ul class="seats">{items}</ul>
   </section>"""
+    else:
+        claimed_block = """
+  <section class="panel">
+    <h2>Prizes claimed</h2>
+    <p>No prizes claimed yet.</p>
+  </section>"""
     trophies = profile.get("trophies") or []
-    trophy_block = ""
     if trophies:
         items = "".join(
             f'<li><a href="/league/{esc(t["league_id"])}">'
@@ -1270,6 +1284,14 @@ def player_page(profile, user=None):
     <p class="fineprint">One championship trophy per division
     title, minted to this wallet.</p>
     <ul class="seats">{items}</ul>
+  </section>"""
+    else:
+        trophy_block = """
+  <section class="panel">
+    <h2>Trophies</h2>
+    <p class="fineprint">One championship trophy per division
+    title, minted to this wallet.</p>
+    <p>No trophies yet — win a division title to mint one.</p>
   </section>"""
     history = profile.get("division_history") or []
     history_block = """

@@ -159,5 +159,51 @@ class TestMovesLandOnTheFeed(PrestigeTestCase):
         self.assertEqual(before, after)
 
 
+class TestEmptyStates(unittest.TestCase):
+    """Sections render with honest empty states, never omitted:
+    a fresh player's profile still shows every section the home
+    page promises (record, trophies, division history, prizes
+    waiting), and the leagues page always carries its Latest
+    activity strip — including on a fresh deployment with zero
+    events. The profile dict below is exactly the shape
+    app.profiles.player_profile returns for a wallet whose only
+    footprint is its user row."""
+
+    FRESH_WALLET = "FreshWa11et1111111111111111111111111111"
+
+    def _fresh_profile(self):
+        return {
+            "wallet": self.FRESH_WALLET,
+            "display_name": None,
+            "leagues_played": [],
+            "leagues_won": 0,
+            "trophies": [],
+            "duel_record": {"wins": 0, "losses": 0, "draws": 0},
+            "claims_claimable": [],
+            "claims_claimed": [],
+            "division_history": [],
+            "current_division": None,
+        }
+
+    def test_fresh_profile_shows_every_section(self):
+        page = render.player_page(self._fresh_profile())
+        self.assertIn("Not placed in a division yet", page)
+        self.assertIn("Prizes waiting", page)
+        self.assertIn("No prizes waiting.", page)
+        self.assertIn("Prizes claimed", page)
+        self.assertIn("No prizes claimed yet.", page)
+        self.assertIn("Trophies", page)
+        self.assertIn("No trophies yet", page)
+        self.assertIn("Division history", page)
+        self.assertIn("No division seasons yet", page)
+        self.assertNotIn("claim-btn", page)
+
+    def test_leagues_page_without_events_shows_activity_strip(self):
+        for page in (render.leagues_page([], {}, {}, events=[]),
+                     render.leagues_page([], {}, {})):
+            self.assertIn("Latest activity", page)
+            self.assertIn("No activity yet", page)
+
+
 if __name__ == "__main__":
     unittest.main()
