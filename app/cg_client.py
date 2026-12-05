@@ -108,7 +108,15 @@ class CoinGeckoClient:
         self._mem_cache = {}
         self._mem_lock = threading.Lock()
         self._db_lock = threading.Lock()
-        self._conn = dbmod.connect(db_path)
+        # check_same_thread=False: this client is process-wide
+        # (app/server.py cg()) and the ThreadingHTTPServer calls it
+        # from request threads other than the one that built it, so
+        # its SQLite connection must be usable across threads. That
+        # is safe ONLY because every use of self._conn — _cache_get,
+        # _cache_put, _count_call, calls_today — is serialized
+        # through self._db_lock; the connection is never touched
+        # concurrently or outside that lock.
+        self._conn = dbmod.connect(db_path, check_same_thread=False)
 
     # -- plumbing ---------------------------------------------------------
 
