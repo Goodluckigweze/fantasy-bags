@@ -1,4 +1,5 @@
-/* Fantasy Bags — placeholder styles (full design lands Day 8, spec §9). */
+/* Fantasy Bags — styles (spec §9; the Day-8 polish pass is the
+   final section of this file). */
 * { box-sizing: border-box; }
 body {
   margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -166,4 +167,54 @@ table.bag-table th, table.bag-table td {
   table.standings { display: none; }
   .standing-cards { display: block; }
   table.bag-table { display: block; overflow-x: auto; }
+}
+
+/* Day 8: polish pass 1 (§9.0, §9.4, §9.7) — the league home
+   two-column season layout (standings two-thirds, feed
+   one-third), the feed itself, the division badge (prestige
+   pack), and the tablet/mobile stacking for every grid. */
+.topbar { flex-wrap: wrap; gap: 0.4rem 0; }
+.season-grid {
+  display: grid; grid-template-columns: 2fr 1fr; gap: 1.5rem;
+  align-items: start; margin-top: 1.5rem;
+}
+.season-side { position: sticky; top: 1rem; }
+.div-badge {
+  display: inline-block; border: 1px solid #3d5a80; color: #a8c5e0;
+  background: #14202e; border-radius: 999px; font-size: 0.72rem;
+  font-weight: 600; padding: 0.05rem 0.45rem; margin-left: 0.4rem;
+  white-space: nowrap; vertical-align: 1px;
+}
+.feed-panel h2 { margin-top: 0; }
+.feed-list {
+  list-style: none; padding: 0; margin: 0.6rem 0;
+  max-height: 480px; overflow-y: auto;
+}
+.feed-msg {
+  padding: 0.45rem 0; border-bottom: 1px solid #22303f;
+}
+.feed-msg p { margin: 0.15rem 0; line-height: 1.45; }
+.feed-meta { color: #8fa3b5; font-size: 0.78rem; }
+.feed-system p:last-child { color: #b9c7d4; }
+.feed-panel .form textarea {
+  display: block; margin-top: 0.3rem; padding: 0.5rem; width: 100%;
+  background: #0b0f14; color: #e8eef4; border: 1px solid #2c3e50;
+  border-radius: 8px; font: inherit; resize: vertical;
+}
+@media (max-width: 1023px) {
+  /* Tablet (§9.0): mobile stacking, desktop table columns
+     where they fit. The draft room stacks with the clock and
+     my bag first; the season grid stacks content, then feed. */
+  .draft-room { display: flex; flex-direction: column; }
+  .draft-side { order: -1; position: static; width: 100%; }
+  .draft-pool, .draft-board { width: 100%; }
+  .season-grid { grid-template-columns: 1fr; }
+  .season-side { position: static; }
+  .feed-list { max-height: 380px; }
+}
+@media (max-width: 767px) {
+  /* The promotion/relegation table has no card form — it stays
+     a table and scrolls sideways rather than vanishing. */
+  table.moves-table { display: block; overflow-x: auto; }
+  .feed-list { max-height: 320px; }
 }

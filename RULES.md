@@ -70,3 +70,18 @@ Every money movement for a league — entries, the rake, payouts,
 refunds — is listed on the league's public ledger with a link to
 the transaction on a Solana explorer. If a number is on the
 league page, its transaction is one tap away.
+
+## Divisions
+
+Leagues can play inside a division group (for example, a
+Division 1 and a Division 2 in the same group). When a season
+ends, the top 2 players of the lower division move up and the
+bottom 2 of the higher division move down, for the next season.
+
+Divisions are prestige only. Moving up or down never changes
+your money: entry amounts, pots, the rake, and prizes work
+exactly the same in every division. What you earn is standing —
+a division badge beside your name in the tables, a permanent
+public record of every season you played in each division on
+your profile page, and a champion's trophy that names the
+division you won it in.

@@ -35,16 +35,21 @@ function pickRows(picks, field) {
   }).join("");
 }
 
-function standingsBlock(standings, field, heading) {
+function divBadge(division) {
+  return division ? ` <span class="div-badge">${esc(division)}</span>` : "";
+}
+
+function standingsBlock(standings, field, heading, division) {
   if (!standings || !standings.length) return "";
+  const badge = divBadge(division);
   const rows = standings.map(s => {
     const boost = s.boost ? ' <span class="boost-chip">BOOST ×2</span>' : "";
-    return `<tr><td>${s.rank ?? ""}</td><td><code title="${esc(s.wallet)}">${esc(shortWallet(s.wallet))}</code>${boost}</td>` +
+    return `<tr><td>${s.rank ?? ""}</td><td><a href="/players/${esc(s.wallet)}"><code title="${esc(s.wallet)}">${esc(shortWallet(s.wallet))}</code></a>${badge}${boost}</td>` +
       `<td>${usd(s.bag_value_usd)}</td><td>${pct(s.round_score_pct)}</td><td>${pct(s.cumulative_pct)}</td></tr>`;
   }).join("");
   const cards = standings.map(s => {
     const boost = s.boost ? ' <span class="boost-chip">BOOST ×2</span>' : "";
-    return `<article class="standing-card"><p><strong>#${s.rank ?? ""} <code>${esc(shortWallet(s.wallet))}</code></strong>${boost}</p>` +
+    return `<article class="standing-card"><p><strong>#${s.rank ?? ""} <code>${esc(shortWallet(s.wallet))}</code></strong>${badge}${boost}</p>` +
       `<p class="meta">Bag ${usd(s.bag_value_usd)} · Round ${pct(s.round_score_pct)} · Season ${pct(s.cumulative_pct)}</p></article>`;
   }).join("");
   const drills = standings.map(s =>
@@ -66,7 +71,7 @@ async function refreshLive() {
     const data = await resp.json();
     if (data.live && data.live.standings && data.live.standings.length) {
       box.innerHTML = standingsBlock(data.live.standings, "current",
-        `Round ${data.live.round_no} — live table`);
+        `Round ${data.live.round_no} — live table`, data.division);
     } else if (data.state !== "LIVE") {
       window.location.reload();  // season moved on (settled etc.)
     }

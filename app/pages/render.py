@@ -23,11 +23,44 @@ def esc(value):
     return html.escape(str(value if value is not None else ""))
 
 
+# Plain-language state labels (§9.8): the raw state names are
+# for the record (ledger, verify); people get words.
+STATE_LABELS = {
+    "LOBBY": "Open for entries",
+    "DRAFTING": "Drafting now",
+    "LIVE": "Live — season running",
+    "SETTLING": "Final whistle — settling",
+    "SETTLED": "Settled",
+    "CANCELLED": "Cancelled",
+}
+
+
+def _state_label(state):
+    return STATE_LABELS.get(state, state or "")
+
+
+def division_badge(division):
+    """The prestige pack's visible mark (Day 8): a player's
+    division, shown beside their name wherever standings and
+    tables are printed. Divisions are prestige-only — the badge
+    is a standing, never a price."""
+    if not division:
+        return ""
+    return f' <span class="div-badge">{esc(division)}</span>'
+
+
+def player_link(wallet):
+    return f"/players/{esc(wallet)}"
+
+
 def shell(title, body, user=None):
     who = ""
     if user:
         who = (f'<span class="who">{esc(user.get("display_name") or "")}</span>'
                f' <a href="#" id="nav-signout">Sign out</a>')
+    profile = ""
+    if user and user.get("wallet"):
+        profile = f' <a href="{player_link(user["wallet"])}">Profile</a>'
     return f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -43,7 +76,7 @@ def shell(title, body, user=None):
     <a href="/leagues">Leagues</a>
     <a href="/leagues/new">Create league</a>
     <a href="/duels">Duels</a>
-    <a href="/duels/new">Create duel</a>
+    <a href="/duels/new">Create duel</a>{profile}
     {who}
   </nav>
 </header>
@@ -76,7 +109,8 @@ def _pot_text(league, accounting):
             f' {league["entry_asset"]}')
 
 
-def leagues_page(leagues, players_by_league, accounting_by_league, user=None):
+def leagues_page(leagues, players_by_league, accounting_by_league, user=None,
+                 events=None):
     cards = []
     for lg in leagues:
         if lg.get("kind") == "duel":
@@ -86,11 +120,25 @@ def leagues_page(leagues, players_by_league, accounting_by_league, user=None):
         cards.append(f"""
     <article class="card">
       <h3><a href="/league/{esc(lg['id'])}">{esc(lg['name'])}</a></h3>
-      <p class="meta">{esc(lg['state'])} · {esc(_entry_text(lg))}</p>
+      <p class="meta">{esc(_state_label(lg['state']))} · {esc(_entry_text(lg))}{division_badge(lg.get('division'))}</p>
       <p class="meta">Players {n}/{lg['max_players']} · Pot {_pot_text(lg, acct)}</p>
       <p><a href="/league/{esc(lg['id'])}">Open league</a> ·
          <a href="/league/{esc(lg['id'])}/ledger">Ledger</a></p>
     </article>""")
+    activity = ""
+    if events:
+        items = "".join(
+            f'<li><a href="/league/{esc(e["league_id"])}">'
+            f'{esc(e["league_name"])}</a> — {esc(e["body"])} '
+            f'<span class="meta">'
+            f'{time.strftime("%b %d, %H:%M", time.gmtime(e["created_at"]))}'
+            f' UTC</span></li>'
+            for e in events)
+        activity = f"""
+  <section class="panel">
+    <h2>Latest activity</h2>
+    <ul class="seats">{items}</ul>
+  </section>"""
     body = f"""
   <h1>Leagues</h1>
   <p class="tagline">Open leagues filling now. Draft the market,
@@ -100,6 +148,7 @@ def leagues_page(leagues, players_by_league, accounting_by_league, user=None):
   <section class="grid">
     {''.join(cards) if cards else '<p>No leagues yet — create the first one.</p>'}
   </section>
+  {activity}
 """
     return shell("Leagues", body, user)
 
@@ -207,7 +256,7 @@ def duels_page(duel_list, players_by_id, accounting_by_id, user=None):
         card = f"""
     <article class="card">
       <h3><a href="/league/{esc(duel['id'])}">{esc(duel['name'])}</a></h3>
-      <p class="meta">{esc(duel['state'])} · Stake {esc(_entry_text(duel))}
+      <p class="meta">{esc(_state_label(duel['state']))} · Stake {esc(_entry_text(duel))}
       · {esc(meta.get('duration_days') or duel.get('duration_days') or 7)} days
       · Players {len(players)}/2{outcome}</p>
       <p><a href="/league/{esc(duel['id'])}">Open duel</a> ·
@@ -301,8 +350,9 @@ def group_page(table, moves, assignments, user=None):
             rank += len(group)
         blocks.append(
             f'<section><h2>{esc(div["division"] or "Division")} — '
-            f'{esc(div["league_name"])} ({esc(div["state"])})</h2>'
-            + _standings_block(rows, "close", "Standings")
+            f'{esc(div["league_name"])} ({esc(_state_label(div["state"]))})</h2>'
+            + _standings_block(rows, "close", "Standings",
+                               division=div["division"])
             + "</section>")
     move_rows = "".join(
         f'<tr><td>{esc(m["direction"])}</td>'
@@ -318,7 +368,7 @@ def group_page(table, moves, assignments, user=None):
     bottom 2 of the division above come down, from the final
     standings. A tie at the cut moves the whole tied group —
     level players are never split by a coin flip.</p>
-    <table class="standings">
+    <table class="standings moves-table">
       <thead><tr><th>Move</th><th>Player</th><th>Division</th>
       <th>Basis</th></tr></thead>
       <tbody>{move_rows if move_rows else
@@ -428,25 +478,30 @@ def _pick_rows(picks, price_field):
     return "".join(rows)
 
 
-def _standings_block(standings, price_field, heading, provisional=False):
+def _standings_block(standings, price_field, heading, provisional=False,
+                     division=None):
     """Standings table (desktop) + cards (mobile) + bag drill-down,
     from one standings list (§9.4, §9.0). Used for the live table
-    and re-rendered client-side by league.js from the same shape."""
+    and re-rendered client-side by league.js from the same shape.
+    Every name carries the division badge when the table belongs
+    to a division (prestige pack, Day 8)."""
     if not standings:
         return f"<h2>{esc(heading)}</h2><p>No standings yet.</p>"
+    badge = division_badge(division)
     table_rows, cards = [], []
     for s in standings:
         boost = ' <span class="boost-chip">BOOST ×2</span>' if s.get("boost") else ""
-        who = (f'<code title="{esc(s["wallet"])}">'
-               f'{esc(_short_wallet(s["wallet"]))}</code>')
+        who = (f'<a href="{player_link(s["wallet"])}">'
+               f'<code title="{esc(s["wallet"])}">'
+               f'{esc(_short_wallet(s["wallet"]))}</code></a>')
         table_rows.append(
-            f'<tr><td>{s.get("rank", "")}</td><td>{who}{boost}</td>'
+            f'<tr><td>{s.get("rank", "")}</td><td>{who}{badge}{boost}</td>'
             f'<td>{_usd(s.get("bag_value_usd"))}</td>'
             f'<td>{_pct(s.get("round_score_pct"))}</td>'
             f'<td>{_pct(s.get("cumulative_pct"))}</td></tr>')
         cards.append(f"""
     <article class="standing-card">
-      <p><strong>#{s.get('rank', '')} {who}</strong>{boost}</p>
+      <p><strong>#{s.get('rank', '')} {who}</strong>{badge}{boost}</p>
       <p class="meta">Bag {_usd(s.get('bag_value_usd'))} · Round
       {_pct(s.get('round_score_pct'))} · Season {_pct(s.get('cumulative_pct'))}</p>
     </article>""")
@@ -564,7 +619,8 @@ def season_html(league, season, players, user=None, transfer=None,
                 '<div id="standings-live">'
                 + _standings_block(live["standings"], "current",
                                    f'Round {current} — live table',
-                                   provisional=True)
+                                   provisional=True,
+                                   division=league.get("division"))
                 + "</div>")
         else:
             parts.append(
@@ -622,7 +678,8 @@ def season_html(league, season, players, user=None, transfer=None,
                 f'<div class="round-section" data-round="{fr["round_no"]}"'
                 f'{hidden}>'
                 + _standings_block(rows, "close",
-                                   f'Round {fr["round_no"]} — final')
+                                   f'Round {fr["round_no"]} — final',
+                                   division=league.get("division"))
                 + "</div>")
         parts.append(
             f'<section><h2>Finished rounds</h2><div class="chips">'
@@ -643,7 +700,8 @@ def season_html(league, season, players, user=None, transfer=None,
                                   if p["wallet"] == wallet), None),
                 })
             rank += len(group)
-        parts.append(_standings_block(rows, "close", "Season standings"))
+        parts.append(_standings_block(rows, "close", "Season standings",
+                                      division=league.get("division")))
     return "\n".join(parts)
 
 
@@ -656,12 +714,14 @@ def _claims_html(league, claims_list, user=None):
     if not claims_list or league["state"] not in ("SETTLING", "SETTLED"):
         return ""
     my_wallet = (user or {}).get("wallet")
+    badge = division_badge(league.get("division"))
     rows = []
     for c in sorted(claims_list, key=lambda c: (c["place"] or 99, c["id"])):
         amount = (f'{ledger.format_amount(c["amount"], c["asset"])}'
                   f' {esc(c["asset"])}')
-        who = (f'<code title="{esc(c["wallet"])}">'
-               f'{esc(_short_wallet(c["wallet"]))}</code>')
+        who = (f'<a href="{player_link(c["wallet"])}">'
+               f'<code title="{esc(c["wallet"])}">'
+               f'{esc(_short_wallet(c["wallet"]))}</code></a>{badge}')
         if c["state"] == "CLAIMABLE":
             days = max(0, (c["expires_at"] - int(time.time())) // 86400)
             state = f'CLAIMABLE — {days} days left to claim'
@@ -752,9 +812,59 @@ def _group_block(league, group_table):
   </section>"""
 
 
+def _feed_html(league, messages, players, user=None):
+    """The league feed (§9.4, Day 8): system events written by
+    the game itself at real transitions, plus trash-talk posts
+    by the league's players. The post box appears only for a
+    signed-in player of this league (the server enforces the
+    same rule + the rate limits, app/feed.py). Live updates poll
+    /api/leagues/<id>/feed via /static/feed.js."""
+    my_wallet = (user or {}).get("wallet")
+    is_player = any(p["wallet"] == my_wallet for p in players)
+    rows = []
+    for m in messages or []:
+        when = time.strftime("%b %d, %H:%M", time.gmtime(m["created_at"]))
+        if m["kind"] == "system":
+            rows.append(
+                f'<li class="feed-msg feed-system">'
+                f'<p class="feed-meta">{when} UTC · game</p>'
+                f'<p>{esc(m["body"])}</p></li>')
+        else:
+            rows.append(
+                f'<li class="feed-msg">'
+                f'<p class="feed-meta">{when} UTC · '
+                f'<a href="{player_link(m["wallet"])}">'
+                f'<code>{esc(_short_wallet(m["wallet"]))}</code></a></p>'
+                f'<p>{esc(m["body"])}</p></li>')
+    listing = "".join(rows) if rows else \
+        '<li class="feed-msg"><p>Nothing yet — the first event lands here.</p></li>'
+    if not user:
+        post_box = ('<p class="fineprint"><a href="/">Sign in</a>'
+                    ' to join the talk.</p>')
+    elif is_player:
+        post_box = f"""
+      <form id="feed-form" class="form">
+        <label>Talk trash (280 characters, play nice)
+          <textarea id="feed-body" rows="2" maxlength="280"></textarea>
+        </label>
+        <button type="submit">Post</button>
+        <p id="feed-result" class="status"></p>
+      </form>"""
+    else:
+        post_box = ('<p class="fineprint">Only players in this'
+                    ' league can post in its feed.</p>')
+    return f"""
+  <section class="panel feed-panel" id="feed-panel">
+    <h2>Trash talk &amp; activity</h2>
+    <ul class="feed-list" id="feed-list">{listing}</ul>
+    {post_box}
+  </section>
+  <script type="module" src="/static/feed.js"></script>"""
+
+
 def league_page(league, players, accounting, user=None, season=None,
                 demo=False, claims_list=None, transfer=None,
-                swap_assets=None, group_table=None):
+                swap_assets=None, group_table=None, feed_messages=None):
     is_duel = league.get("kind") == "duel"
     paid = league["entry_asset"] != "NONE"
     signed_in = bool(user)
@@ -806,7 +916,7 @@ def league_page(league, players, accounting, user=None, season=None,
                   f'<code>{esc(league["invite_code"])}</code></p>')
     body = f"""
   <h1>{esc(league['name'])}</h1>
-  <p class="meta">State: {esc(league['state'])} · Draft: {esc(league['draft_mode'])}
+  <p class="meta">{esc(_state_label(league['state']))}{division_badge(league.get('division'))} · Draft: {esc(league['draft_mode'])}
   · Invite link: <code>/league/{esc(league['id'])}</code></p>
   {invite}
   {_duel_outcome_html(league) if is_duel else ''}
@@ -827,9 +937,16 @@ def league_page(league, players, accounting, user=None, season=None,
       <p><a href="/league/{esc(league['id'])}/ledger">Public ledger</a></p>
     </aside>
   </div>
+  <div class="season-grid">
+    <div class="season-main">
   {season_html(league, season, players, user, transfer=transfer, swap_assets=swap_assets) if season else ''}
   {_group_block(league, group_table)}
   {_claims_html(league, claims_list or [], user)}
+    </div>
+    <aside class="season-side">
+  {_feed_html(league, feed_messages or [], players, user)}
+    </aside>
+  </div>
   <script>window.FB_LEAGUE_ID = {esc(repr(league['id']))};</script>
   {'<script type="module" src="/static/league.js"></script>' if season else ''}
 """
@@ -1074,3 +1191,158 @@ def ledger_page(league, rows, accounting, league_claims, user=None):
   <p><a href="/league/{esc(league['id'])}">Back to the league</a></p>
 """
     return shell(f"Ledger — {league['name']}", body, user)
+
+
+def player_page(profile, user=None):
+    """The public player profile (§9.7, Day 8): record, trophies,
+    duel record, prizes waiting/claimed, and the division history
+    season by season — the prestige record, permanently public.
+    Claim buttons appear only on the owner's own view (the same
+    rule as the league page, §9.4)."""
+    wallet = profile["wallet"]
+    mine = bool(user and user.get("wallet") == wallet)
+    name = profile.get("display_name") or _short_wallet(wallet)
+    current = profile.get("current_division")
+    current_line = ""
+    if current:
+        when = " (from next season)" if current["next_season"] else ""
+        current_line = (f'<p class="meta">Plays in '
+                        f'{esc(current["season_group"])}'
+                        f'{division_badge(current["division"])}{when}</p>')
+    record = profile["duel_record"]
+    claimable = profile.get("claims_claimable") or []
+    waiting = ""
+    if claimable:
+        items = []
+        for c in claimable:
+            amount = (f'{ledger.format_amount(c["amount"], c["asset"])}'
+                      f' {esc(c["asset"])}')
+            days = max(0, (c["expires_at"] - int(time.time())) // 86400)
+            button = ""
+            if mine:
+                button = (
+                    f' <button type="button" class="claim-btn"'
+                    f' data-claim-id="{c["id"]}">Claim {esc(amount)}</button>'
+                    f'<span class="claim-panel" id="claim-panel-{c["id"]}"'
+                    f' hidden></span>')
+            items.append(
+                f'<li><a href="/league/{esc(c["league_id"])}">'
+                f'{esc(c.get("league_name") or c["league_id"])}</a> — '
+                f'{esc(amount)} — {days} days left to claim{button}</li>')
+        waiting = f"""
+  <section class="panel">
+    <h2>Prizes waiting for {'you' if mine else 'this player'}</h2>
+    <ul class="seats">{''.join(items)}</ul>
+    {'<p id="claim-result" class="status"></p>'
+     '<script type="module" src="/static/claim.js"></script>'
+     if mine else ''}
+  </section>"""
+    claimed = profile.get("claims_claimed") or []
+    claimed_block = ""
+    if claimed:
+        items = "".join(
+            f'<li><a href="/league/{esc(c["league_id"])}">'
+            f'{esc(c.get("league_name") or c["league_id"])}</a> — '
+            f'{ledger.format_amount(c["amount"], c["asset"])}'
+            f' {esc(c["asset"])} — '
+            f'<a href="{esc(solana_client.explorer_tx_url(c["payout_tx_sig"] or ""))}">'
+            f'payout transaction</a></li>'
+            for c in claimed)
+        claimed_block = f"""
+  <section class="panel">
+    <h2>Prizes claimed</h2>
+    <ul class="seats">{items}</ul>
+  </section>"""
+    trophies = profile.get("trophies") or []
+    trophy_block = ""
+    if trophies:
+        items = "".join(
+            f'<li><a href="/league/{esc(t["league_id"])}">'
+            f'{esc(t["league_name"])}</a>'
+            f'{division_badge(t.get("division"))} — '
+            f'<a href="{esc(solana_client.explorer_tx_url(t["mint_tx_sig"] or ""))}">'
+            f'mint transaction</a> · asset <code>'
+            f'{esc(t.get("asset_id") or "")}</code></li>'
+            for t in trophies)
+        trophy_block = f"""
+  <section class="panel">
+    <h2>Trophies</h2>
+    <p class="fineprint">One championship trophy per division
+    title, minted to this wallet.</p>
+    <ul class="seats">{items}</ul>
+  </section>"""
+    history = profile.get("division_history") or []
+    history_block = """
+  <section class="panel">
+    <h2>Division history</h2>
+    <p class="fineprint">Divisions are prestige only: moving up
+    or down changes your standing, never your money. The record
+    is permanent and public.</p>
+    <p>No division seasons yet — finish a season in a division
+    group and the record lands here, season by season.</p>
+  </section>"""
+    if history:
+        rows = []
+        for h in history:
+            move = h.get("move")
+            if move:
+                move_text = (f'{esc(move["direction"].title())} to '
+                             f'{esc(move["to_division"] or "")}'
+                             f' for next season')
+            elif h["state"] == "SETTLED":
+                move_text = "Stayed"
+            else:
+                move_text = "—"
+            finish = (f'#{h["place"]}' if h.get("place") else "—") \
+                + (" · champion" if h.get("champion") else "")
+            rows.append(
+                f'<tr><td>{esc(h["season_group"])}</td>'
+                f'<td>{esc(h["division"] or "")}</td>'
+                f'<td><a href="/league/{esc(h["league_id"])}">'
+                f'{esc(h["league_name"])}</a></td>'
+                f'<td>{finish}</td>'
+                f'<td>{_pct(h.get("total_pct"))}</td>'
+                f'<td>{move_text}</td></tr>')
+        history_block = f"""
+  <section class="panel">
+    <h2>Division history</h2>
+    <p class="fineprint">Divisions are prestige only: moving up
+    or down changes your standing, never your money. The record
+    is permanent and public.</p>
+    <table class="standings">
+      <thead><tr><th>Season group</th><th>Division</th>
+      <th>League</th><th>Finish</th><th>Score</th><th>Move</th></tr></thead>
+      <tbody>{''.join(rows)}</tbody>
+    </table>
+    <div class="standing-cards">{''.join(
+        f'<article class="standing-card"><p><strong>'
+        f'{esc(h["season_group"])} — {esc(h["division"] or "")}</strong></p>'
+        f'<p class="meta">{esc(h["league_name"])} · '
+        f'{"#" + str(h["place"]) if h.get("place") else "in play"} · '
+        f'{_pct(h.get("total_pct"))}</p></article>'
+        for h in history)}</div>
+  </section>"""
+    played = profile.get("leagues_played") or []
+    played_items = "".join(
+        f'<li><a href="/league/{esc(lg["id"])}">{esc(lg["name"])}</a>'
+        f' — {esc(_state_label(lg["state"]))}'
+        f'{division_badge(lg.get("division"))}</li>'
+        for lg in played)
+    body = f"""
+  <h1>{esc(name)}</h1>
+  <p class="meta">Wallet <code>{esc(wallet)}</code></p>
+  {current_line}
+  <p class="meta">Leagues played {len(played)} · won
+  {profile.get('leagues_won', 0)} · Duels: {record['wins']} won,
+  {record['losses']} lost, {record['draws']} drawn</p>
+  {waiting}
+  {trophy_block}
+  {history_block}
+  {claimed_block}
+  <section class="panel">
+    <h2>Leagues played</h2>
+    <ul class="seats">{played_items if played_items else
+                        '<li>No leagues yet.</li>'}</ul>
+  </section>
+"""
+    return shell(f"Player — {name}", body, user)

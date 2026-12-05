@@ -4,6 +4,94 @@ Live-walkthrough script per spec §11 / Directive 4: every screen is the real ap
 
 ## Build / gate evidence log
 
+### Day 8 (Dec 5) — activity feed, divisions prestige pack, polish, dress rehearsal
+
+- **Activity feed (`app/feed.py`, §8.1 `messages`, §9.4):** the
+  table the spec listed but no code had created. Every system row
+  is written by the module performing the transition, at the
+  moment it happens — league created, player joined, duel
+  created/settled, draft locked, round closed (naming the
+  leader), lead change on the live tick, swap made, season
+  settled, trophy minted, claim paid, claim expired into the
+  UNCLAIMED ledger, promoted, relegated. Exactly-once is
+  structural: deduplicated posts on (league, event, wallet) for
+  transition events, and the claim/expiry/division hooks sit on
+  the single funnel or the inserted-row count of each flow, so
+  idempotent re-runs stay silent. Feed writes are quiet hooks —
+  a feed failure can never break a money or draft path. Players
+  holding a seat can post (1–280 chars, 1 per 5 s, 20/hour per
+  wallet per league); reads are public; the league page renders
+  the feed in a sticky side column and polls it every 15 s; the
+  leagues index shows a cross-league "Latest activity" strip.
+- **Divisions prestige pack (user decision 2026-12-05:
+  PRESTIGE-ONLY — no stake bands, no rake bonus, money rules
+  unchanged):** (a) division badge beside player names in
+  standings tables AND mobile cards, the league meta line, the
+  group page, claims, and profiles; (b) a public player profile
+  page (`/players/<wallet>`) with the per-player division
+  history season by season (division, finish, score, champion
+  mark, recorded move), the current division, trophies, prizes
+  waiting to be claimed (with the same Claim buttons), and
+  leagues played; (c) the champion's trophy minted PER DIVISION
+  — the division is in the trophy's name
+  (`… (<Division>)`), its `division`/`season_group` attributes,
+  and the `trophies.division` column. Spec §2.4 + §6.3 and
+  RULES.md now state the prestige-only rule in words; the §2.4
+  alignment note also records that the shipped engine applies
+  moves at season end (the mid-season variant is not
+  implemented). Friendly state labels replace raw state codes
+  ("Open for entries", "Live — season running", "Final whistle
+  — settling", …).
+- **Polish (§9.0, Directive 1):** the league home is a
+  two-column season grid at desktop widths (standings
+  two-thirds, feed one-third, sticky) stacking to one column
+  below 1024px; the draft room stacks clock/bag-first below
+  1024px; standings keep their table→cards switch at 767px; the
+  promotion/relegation table stays a scrollable table on mobile
+  instead of vanishing under the cards rule; the topbar wraps.
+- **Dress rehearsal (`scripts/day8_rehearsal.py`, re-runnable):**
+  the real server booted locally in DEMO_MODE; four persona
+  wallets signed in through the real sign-to-bind flow over
+  HTTP; a free league was created, joined, drafted (40 picks),
+  captained and locked over the public HTTP endpoints; rounds
+  were closed and the league settled through the same job-runner
+  entry points the deployed stack uses; the feed told the whole
+  story (created → 4 joins → locked → 4 round closes → trophy →
+  settled) and a seated persona posted to it. **23/23 checks
+  passed.** Level of the checks, stated plainly: there is no
+  browser in this environment, so NOTHING here is a
+  rendered-pixel check — the games ran at HTTP level (the same
+  endpoints the browser calls), the §9 screens were asserted on
+  the served HTML, and the two viewports (1440×900 desktop,
+  390×844 mobile) were asserted on the served stylesheet's
+  breakpoint rules plus the table+cards markup both layouts
+  switch between. Two honest substitutions: the Node sidecar
+  was replaced by a 40-line stub of its HTTP contract (the real
+  sidecar path was proven on devnet Days 4/6 and is re-proven
+  on the deployed stack), and the season's prices came from a
+  rehearsal CG double anchored on the real clock (the Day-5
+  fixture CG is anchored at its fixed T0). Rendered-viewport
+  verification happens on the deployed site before filming.
+- **Stress matrix (§13.4): S1–S9 + S11–S13 all green.** New
+  this day: S1 (3 leagues + 2 duels in five different states in
+  one database — one tick + one boundary pass serve every live
+  game, no cross-league bleed in scores/picks/ledger/messages,
+  every pot reconciles independently) and S2 (a full 8-player,
+  80-pick draft under the clock: snake order asserted pick by
+  pick against the committed order, two turns deliberately
+  expired into auto-picks for a "disconnected" seat who then
+  rejoins and finishes by hand, lock + hash verify) in
+  `tests/test_stress.py`. The rest are the earlier days' suites
+  re-run, not rewritten: S3 transfers, S4 lifecycle/scoring,
+  S5 dead pick, S6 duels, S7 settlement deadline refunds,
+  S8 verify + settlement, S9 dispute lifecycle/settlement,
+  S11 audit fixes (double-claim), S12 signing failure/retry,
+  S13 unclaimed expiry. S10 is excluded by the user's
+  directives (it is the mainnet-funding case).
+- **Tests:** the full suite is green — see the Day-8 commit for
+  the count (241 at the Day-7/audit baseline + new feed,
+  prestige, stress and API tests).
+
 ### Day 7 (Dec 5) — duels, transfer window, divisions
 
 - **Duels (`app/duels.py`, §2.7, §3.6):** a duel is a
