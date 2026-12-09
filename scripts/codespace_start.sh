@@ -79,11 +79,19 @@ fi
 # waiting on the service at exit — so: plain nohup + disown, and $!
 # is exactly the service pid.
 start_service() {
-  local name="$1" pidfile="$2" logfile="$3"
-  shift 3
-  if [ -f "$pidfile" ] && kill -0 "$(cat "$pidfile")" 2>/dev/null; then
-    echo "==> $name already running (pid $(cat "$pidfile"))."
-    return 0
+  local name="$1" pidfile="$2" logfile="$3" expect="$4"
+  shift 4
+  if [ -f "$pidfile" ]; then
+    local old_pid
+    old_pid="$(cat "$pidfile")"
+    if kill -0 "$old_pid" 2>/dev/null; then
+      if tr '\0' ' ' <"/proc/$old_pid/cmdline" 2>/dev/null | grep -qF -- "$expect"; then
+        echo "==> $name already running (pid $old_pid)."
+        return 0
+      fi
+      echo "==> $name pidfile is stale: pid $old_pid is a different process, removing it."
+      rm -f "$pidfile"
+    fi
   fi
   nohup "$@" >>"$logfile" 2>&1 </dev/null &
   echo $! >"$pidfile"
@@ -92,8 +100,10 @@ start_service() {
 }
 
 start_service "sidecar" "$RUN_DIR/sidecar.pid" "$LOG_DIR/sidecar.log" \
+  "solana-sidecar/index.js" \
   node "$ROOT/solana-sidecar/index.js"
 start_service "app server" "$RUN_DIR/app.pid" "$LOG_DIR/app.log" \
+  "app.server" \
   python3 -m app.server
 
 # --- 7. Wait for health ---------------------------------------------------
