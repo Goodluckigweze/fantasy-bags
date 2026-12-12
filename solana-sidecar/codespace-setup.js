@@ -63,6 +63,21 @@ function writeFile0600(file, contents) {
 
 function loadOrCreateKeypair(name) {
   const file = path.join(SECRETS_DIR, `${name}-keypair.json`);
+  // Ephemeral hosts (Render free, HF Spaces) wipe local disk on restart.
+  // Importing the keypair from a host secret keeps the same pot, house
+  // and mint across restarts instead of generating fresh unfunded
+  // wallets each boot. Set POT_KEYPAIR_JSON / HOUSE_KEYPAIR_JSON in the
+  // host secret store only, never in the repo.
+  const fromEnv = process.env[`${name.toUpperCase()}_KEYPAIR_JSON`];
+  if (fromEnv) {
+    const bytes = JSON.parse(fromEnv);
+    if (!Array.isArray(bytes) || bytes.length !== 64) {
+      throw new Error(`${name.toUpperCase()}_KEYPAIR_JSON must be a 64 byte JSON array`);
+    }
+    const keypair = Keypair.fromSecretKey(Uint8Array.from(bytes));
+    writeFile0600(file, JSON.stringify(Array.from(keypair.secretKey)));
+    return { keypair, file, created: false };
+  }
   if (fs.existsSync(file)) {
     return {
       keypair: Keypair.fromSecretKey(
@@ -151,6 +166,7 @@ async function main() {
   const house = loadOrCreateKeypair("house");
   const localSecrets = loadOrCreateLocalSecrets();
   const state = loadChainState();
+  if (process.env.USDC_MINT) state.usdc_mint = process.env.USDC_MINT;
 
   const connection = new Connection(RPC_URL, "confirmed");
   let potSol = null;
@@ -175,8 +191,12 @@ async function main() {
       await getMint(connection, new PublicKey(state.usdc_mint));
       mintNote = "existing";
     } catch {
+      if (process.env.USDC_MINT) {
+        mintNote = "from USDC_MINT env, not revalidated this boot";
+      } else {
       state.usdc_mint = "";
       mintNote = "recorded mint not found on this cluster; will recreate";
+      }
     }
   }
   if (!state.usdc_mint && rpcError === null) {
