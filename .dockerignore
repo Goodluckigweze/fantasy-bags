@@ -3,8 +3,8 @@
 **/*keypair*.json
 data/
 node_modules/
-solana-sidecar/
+solana-sidecar/node_modules/
 __pycache__/
 *.pyc
 tests/
-scripts/
+scripts/__pycache__/
