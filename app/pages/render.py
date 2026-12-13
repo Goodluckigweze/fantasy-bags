@@ -159,7 +159,8 @@ def shell(title, body, user=None):
     <a href="/leagues">Leagues</a>
     <a href="/leagues/new">Create league</a>
     <a href="/duels">Duels</a>
-    <a href="/duels/new">Create duel</a>{account}
+    <a href="/duels/new">Create duel</a>
+    <a href="/settle-desk">Settle Desk</a>{account}
     {THEME_TOGGLE}
   </nav>
 </header>
@@ -1021,7 +1022,8 @@ def league_page(league, players, accounting, user=None, season=None,
       {join_panel}
       {'<p><a class="button" href="/league/' + esc(league['id']) + '/draft">Enter the draft room</a></p>' if league['state'] == 'DRAFTING' else ''}
       {'<p><a href="/league/' + esc(league['id']) + '/verify">Verify the draft lock</a></p>' if league['state'] in ('LIVE', 'SETTLING', 'SETTLED') else ''}
-      <p><a href="/league/{esc(league['id'])}/ledger">Public ledger</a></p>
+      <p><a href="/league/{esc(league['id'])}/ledger">Public ledger</a> ·
+         <a href="/settle-desk">Settle Desk history</a></p>
     </aside>
   </div>
   <div class="season-grid">
@@ -1279,6 +1281,124 @@ def ledger_page(league, rows, accounting, league_claims, user=None):
   <p><a href="/league/{esc(league['id'])}">Back to the league</a></p>
 """
     return shell(f"Ledger: {league['name']}", body, user)
+
+
+def settle_desk_page(history, user=None):
+    """Public proof of settlement: every settled or cancelled
+    league and duel, from frozen scores, claims and the ledger.
+    Empty means empty. Nothing here is sample history."""
+    cards = []
+    for item in history:
+        league = item["league"]
+        asset = league["entry_asset"]
+        kind = "Duel" if league.get("kind") == "duel" else "League"
+        when = ""
+        if item.get("settled_at"):
+            when = (" · settled " + time.strftime(
+                "%Y-%m-%d %H:%M", time.gmtime(item["settled_at"]))
+                + " UTC")
+        score_rows = "".join(
+            f'<tr><td>{i + 1}</td>'
+            f'<td><a href="{player_link(s["wallet"])}">'
+            f'<code title="{esc(s["wallet"])}">'
+            f'{esc(_short_wallet(s["wallet"]))}</code></a></td>'
+            f'<td>{_pct(s["score_pct"])}</td></tr>'
+            for i, s in enumerate(item["scores"]))
+        if not score_rows:
+            score_rows = ('<tr><td colspan="3">No frozen scores '
+                          'recorded for this game.</td></tr>')
+        claim_rows = []
+        for c in item["claims"]:
+            tx = ""
+            if c.get("payout_tx_sig"):
+                tx = (f' · <a href="{esc(solana_client.explorer_tx_url(c["payout_tx_sig"]))}">'
+                      'payout transaction</a>')
+            claim_rows.append(
+                f'<li>Place {esc(c["place"])}: '
+                f'<code title="{esc(c["wallet"])}">'
+                f'{esc(_short_wallet(c["wallet"]))}</code> · '
+                f'{ledger.format_amount(c["amount"], c["asset"])} '
+                f'{esc(c["asset"])} · {esc(c["state"])}{tx}</li>')
+        money_rows = []
+        for r in item["ledger_rows"]:
+            if r["kind"] not in ("RAKE", "PAYOUT", "REFUND", "UNCLAIMED"):
+                continue
+            tx = ""
+            if r.get("tx_sig"):
+                tx = (f' · <a href="{esc(solana_client.explorer_tx_url(r["tx_sig"]))}">'
+                      'Solana transaction</a>')
+            money_rows.append(
+                f'<li>{esc(r["kind"].title())}: '
+                f'{ledger.format_amount(r["amount"], r["asset"])} '
+                f'{esc(r["asset"])} · {esc(r["state"])}{tx}</li>')
+        proof = []
+        if item.get("memo") and item["memo"].get("memo_tx_sig"):
+            proof.append(
+                f'<a href="{esc(solana_client.explorer_tx_url(item["memo"]["memo_tx_sig"]))}">'
+                'draft lock transaction</a>')
+        trophy = item.get("trophy")
+        if trophy and trophy.get("mint_tx_sig"):
+            proof.append(
+                f'<a href="{esc(solana_client.explorer_tx_url(trophy["mint_tx_sig"]))}">'
+                'trophy mint transaction</a>')
+        winner = ""
+        if item["claims"]:
+            top = item["claims"][0]
+            winner = (f'<p>Winner: <code title="{esc(top["wallet"])}">'
+                      f'{esc(_short_wallet(top["wallet"]))}</code></p>')
+        elif item["scores"]:
+            top = item["scores"][0]
+            winner = (f'<p>Top score: <code title="{esc(top["wallet"])}">'
+                      f'{esc(_short_wallet(top["wallet"]))}</code> '
+                      f'{_pct(top["score_pct"])}</p>')
+        cards.append(f"""
+    <article class="card">
+      <h2><a href="/league/{esc(league['id'])}">{esc(league['name'])}</a></h2>
+      <p class="meta">{kind} · {esc(_state_label(league['state']))}{when}
+      · {len(item['players'])} players</p>
+      {winner}
+      <p>Pot {ledger.format_amount(item['pot'], asset)} {esc(asset)}
+      · rake {ledger.format_amount(item['rake'], asset)} {esc(asset)}
+      · paid out {ledger.format_amount(item['payouts'], asset)} {esc(asset)}
+      · refunded {ledger.format_amount(item['refunds'], asset)} {esc(asset)}
+      · balance {ledger.format_amount(item['balance'], asset)} {esc(asset)}</p>
+      <h3>Final scores</h3>
+      <table class="standings">
+        <thead><tr><th>#</th><th>Player</th><th>Score</th></tr></thead>
+        <tbody>{score_rows}</tbody>
+      </table>
+      <h3>Prizes and claims</h3>
+      <ul>{''.join(claim_rows) if claim_rows else '<li>No prize claims recorded.</li>'}</ul>
+      <h3>Money out</h3>
+      <ul>{''.join(money_rows) if money_rows else '<li>No payout, refund or rake movement recorded yet.</li>'}</ul>
+      <p><a href="/league/{esc(league['id'])}">Open game</a> ·
+         <a href="/league/{esc(league['id'])}/ledger">Public ledger</a> ·
+         <a href="/league/{esc(league['id'])}/verify">Verify settlement</a>
+         {(' · ' + ' · '.join(proof)) if proof else ''}</p>
+    </article>""")
+    if cards:
+        listing = "".join(cards)
+    else:
+        listing = """
+    <section class="panel">
+      <h2>No settled games yet</h2>
+      <p>This desk is empty because this deployment has not settled
+      a league or duel yet. When a game settles, its final scores,
+      winners, pot, rake, refunds, claim status and Solana
+      transaction links will appear here automatically from the
+      public ledger. No sample history is shown as real.</p>
+      <p><a class="button primary" href="/leagues">Browse leagues</a>
+         <a class="button" href="/duels">Browse duels</a></p>
+    </section>"""
+    body = f"""
+  <h1>Settle Desk</h1>
+  <p class="tagline">The public history of finished Fantasy Bags
+  games. Scores are frozen, prizes are claimable by winners, and
+  every payout, refund and rake movement links back to the ledger
+  and Solana where a transaction was recorded.</p>
+  {listing}
+"""
+    return shell("Settle Desk", body, user)
 
 
 def player_page(profile, user=None):

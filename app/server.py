@@ -41,7 +41,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import auth, cg_client, claims, draft, leagues, ledger, lifecycle
-from . import divisions, duels, feed, profiles, transfers
+from . import divisions, duels, feed, profiles, settle_desk, transfers
 from . import verify as verify_mod
 from .pages import render
 
@@ -156,6 +156,7 @@ __FB_THEME_BOOTSTRAP__
     <a href="/leagues/new">Create league</a>
     <a href="/duels">Duels</a>
     <a href="/duels/new">Create duel</a>
+    <a href="/settle-desk">Settle Desk</a>
     __FB_THEME_TOGGLE__
   </nav>
 </header>
@@ -417,6 +418,9 @@ class Handler(BaseHTTPRequestHandler):
                                               accounts, user))
         elif self.path == "/duels/new":
             self._html(200, render.create_duel_page(self._session_user()))
+        elif self.path == "/settle-desk":
+            self._html(200, render.settle_desk_page(
+                settle_desk.settled_history(), self._session_user()))
         elif self.path == "/api/duels":
             self._json(200, {"duels": duels.list_duels()})
         elif re.fullmatch(r"/groups/.+", urlparse(self.path).path):
