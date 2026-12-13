@@ -6,5 +6,7 @@ node_modules/
 solana-sidecar/node_modules/
 __pycache__/
 *.pyc
-tests/
+tests/*
+!tests/__init__.py
+!tests/ed25519_testutil.py
 scripts/__pycache__/
