@@ -2,6 +2,7 @@
 set -uo pipefail
 python3 scripts/seed_catalog.py || true
 bash scripts/codespace_start.sh || true
+tail -F .codespace-run/logs/app.log .codespace-run/logs/sidecar.log 2>/dev/null &
 if [ "${STAGE_DEMO_GAMES:-0}" = "1" ]; then
   echo "staging demo games in background"
   ( sleep 5
