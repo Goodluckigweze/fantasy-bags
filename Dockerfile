@@ -8,7 +8,7 @@ COPY data_seed/ ./data_seed/
 COPY solana-sidecar/package.json solana-sidecar/package-lock.json ./solana-sidecar/
 RUN cd solana-sidecar && npm ci --omit=dev --no-audit --no-fund
 COPY solana-sidecar/index.js solana-sidecar/codespace-setup.js solana-sidecar/create-tree.js ./solana-sidecar/
-COPY requirements.txt ./
+COPY requirements.txt RULES.md ./
 RUN mkdir -p data .codespace-secrets .codespace-run/logs
 ENV SOLANA_CLUSTER=devnet DEMO_MODE=0 PORT=7860
 CMD ["bash", "scripts/render_start.sh"]
