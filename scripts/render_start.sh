@@ -12,7 +12,7 @@ if [ "${STAGE_DEMO_GAMES:-0}" = "1" ]; then
       chmod 600 .codespace-secrets/house-keypair.json
       export HOUSE_KEYPAIR_PATH="$PWD/.codespace-secrets/house-keypair.json"
     fi
-    python3 scripts/stage_demo_games.py --round-seconds "${STAGE_ROUND_SECONDS:-60}" > .codespace-run/logs/stage-demo.log 2>&1
+    python3 scripts/stage_demo_games.py --round-seconds "${STAGE_ROUND_SECONDS:-60}" 2>&1 | tee .codespace-run/logs/stage-demo.log
     echo "stage demo exit $?" >> .codespace-run/logs/stage-demo.log
     cat .codespace-run/logs/stage-demo.log
   ) &
