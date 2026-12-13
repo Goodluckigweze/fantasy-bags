@@ -919,9 +919,15 @@ def stage_league(personas, board, round_seconds, clock_advance):
         mine = state["bags"][p.address]
         if not mine:
             raise StageError("league", f"{p.name} has no picks to captain")
-        status, body = p.client.call(
-            "POST", f"/api/leagues/{lid}/draft/captain",
-            {"asset_key": mine[0]["asset_key"]}, timeout=900)
+        for attempt in range(12):
+            status, body = p.client.call(
+                "POST", f"/api/leagues/{lid}/draft/captain",
+                {"asset_key": mine[0]["asset_key"]}, timeout=900)
+            if status == 200:
+                break
+            log("league", f"{p.name}: captain attempt {attempt + 1}"
+                          f" returned {status}, retrying")
+            time.sleep(20)
         if status != 200:
             raise StageError("league", f"{p.name}: captain returned"
                                        f" {status}: {str(body)[:160]}")
