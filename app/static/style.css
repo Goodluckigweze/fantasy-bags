@@ -461,3 +461,21 @@ select:focus-visible, textarea:focus-visible, summary:focus-visible {
 .check-icon { width: 18px; height: 18px; vertical-align: -3px; }
 .check-icon.ok { color: var(--accent); }
 .check-icon.bad { color: var(--danger); }
+
+/* Judging-week consumer polish 2026-12-16, hackathon design
+   system: deliberate green/gold palette, natural easing,
+   hierarchy and mobile spacing. CSS only, no flow change. */
+:root{--ease:cubic-bezier(.22,1,.36,1)}
+.hero{padding:2.2rem 0 1rem;background:radial-gradient(720px 360px at 12% -80px,var(--glow),transparent 70%),radial-gradient(520px 280px at 92% 0,rgba(227,179,65,.10),transparent 70%)}
+.hero-lockup h1{font-size:clamp(2.4rem,6vw,4rem);line-height:.98;letter-spacing:-.04em}
+.hero p{font-size:1.08rem;max-width:42rem}
+.card,.panel,.standing-card{border-radius:18px}
+.card{transition:transform .35s var(--ease),box-shadow .35s var(--ease),border-color .35s var(--ease)}
+.card:hover{transform:translateY(-4px)}
+.button,button{transition:transform .25s var(--ease),filter .25s var(--ease),border-color .25s var(--ease)}
+.button:hover,button:hover{transform:translateY(-1px)}
+.button.primary,button.primary{box-shadow:0 10px 28px rgba(159,211,86,.22)}
+.topbar{backdrop-filter:blur(14px);position:sticky;top:0;z-index:20}
+.sample-list li,.sample-ranks li{padding:.65rem 0}
+@media(max-width:767px){.hero{padding-top:1.2rem}.hero-ctas .button{flex:1;text-align:center}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}.card:hover,.button:hover{transform:none}}
