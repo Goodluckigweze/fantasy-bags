@@ -584,7 +584,7 @@ table a{color:#1d6b12;font-weight:700}
 /* Homepage: ticker, giant hero, tilted sample cards */
 .home-wrap{padding-top:1.4rem}
 .ticker{overflow:hidden;background:var(--coral);color:#fff;border:2px solid var(--line);
-  border-radius:999px;box-shadow:0 4px 0 var(--line);margin-bottom:2rem;transform:rotate(-.6deg)}
+  border-radius:999px;box-shadow:0 4px 0 var(--line);margin-bottom:2rem}
 .ticker-track{display:flex;gap:2.2rem;width:max-content;padding:.5rem 1rem;
   font-family:"Space Grotesk",sans-serif;font-weight:700;text-transform:uppercase;
   letter-spacing:.04em;animation:tick 26s linear infinite;white-space:nowrap}
@@ -656,7 +656,6 @@ pre.doc{background:var(--cream);color:var(--ink);border:2px solid var(--line);bo
   .hero-stats li{flex:1;min-width:0;padding:.6rem .7rem}
   .hero-stats strong{font-size:1.5rem}
   .hero-sample .card:first-child,.hero-sample .card:last-child{transform:none}
-  .ticker{transform:none}
   .card,.panel{box-shadow:5px 5px 0 rgba(7,37,26,.55)}
 }
 @media(prefers-reduced-motion:reduce){

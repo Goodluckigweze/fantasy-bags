@@ -298,5 +298,20 @@ class TestTopbarAccountCluster(unittest.TestCase):
         self.assertIn("white-space: nowrap", chip)
 
 
+class TestLiveTicker(unittest.TestCase):
+    """Ticker sits straight under the header (no slant) and shows
+    live CoinGecko prices via /api/ticker, never sample numbers."""
+
+    def test_ticker_not_slanted(self):
+        self.assertNotIn("rotate", _block(_css(), ".ticker"))
+
+    def test_homepage_wires_live_ticker(self):
+        self.assertIn('id="ticker-track"', HOME_HTML)
+        self.assertIn("/static/ticker.js", HOME_HTML)
+        self.assertNotIn("BTC +6.42%", HOME_HTML)
+        js = (Path(STATIC_DIR) / "ticker.js").read_text()
+        self.assertIn("/api/ticker", js)
+
+
 if __name__ == "__main__":
     unittest.main()

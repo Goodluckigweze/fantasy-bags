@@ -161,12 +161,11 @@ __FB_THEME_BOOTSTRAP__
   </nav>
 </header>
 <main class="wrap home-wrap">
-  <div class="ticker" aria-hidden="true"><div class="ticker-track">
-    <span>BTC +6.42%</span><span>ETH +3.18%</span><span>SOL -1.24%</span>
-    <span>NVDA +4.57%</span><span>TSLA +0.86%</span><span>Draft ten</span>
+  <div class="ticker" role="marquee" aria-label="Live token prices from CoinGecko">
+    <div class="ticker-track" id="ticker-track">
+    <span>Live prices loading</span><span>Draft ten</span>
     <span>Captain counts double</span><span>Winner takes 60%</span>
-    <span>BTC +6.42%</span><span>ETH +3.18%</span><span>SOL -1.24%</span>
-    <span>NVDA +4.57%</span><span>TSLA +0.86%</span><span>Draft ten</span>
+    <span>Live prices loading</span><span>Draft ten</span>
     <span>Captain counts double</span><span>Winner takes 60%</span>
   </div></div>
   <section class="hero">
@@ -267,6 +266,7 @@ __FB_THEME_BOOTSTRAP__
   </footer>
 </main>
 <script src="/static/theme.js"></script>
+<script src="/static/ticker.js"></script>
 <script type="module" src="/static/privy.js"></script>
 </body>
 </html>
@@ -415,6 +415,34 @@ class Handler(BaseHTTPRequestHandler):
             self._json(200, {"ok": True, "app": "fantasy-bags"})
         elif self.path == "/api/config":
             self._json(200, {"privy_app_id": privy_app_id()})
+        elif self.path == "/api/ticker":
+            # Live homepage ticker: current USD price + 24h change
+            # for the headline tokens, via the shared CoinGecko
+            # client (60s cache TTL, rate capped). Display only;
+            # never feeds scoring or settlement.
+            coins = [("bitcoin", "BTC"), ("ethereum", "ETH"),
+                     ("solana", "SOL"), ("ripple", "XRP"),
+                     ("dogecoin", "DOGE")]
+            try:
+                data = cg().simple_price([c for c, _ in coins])
+            except Exception:
+                self._json(502, {"error": "prices unavailable"})
+                return
+            prices = []
+            for coin_id, symbol in coins:
+                row = data.get(coin_id) or {}
+                if row.get("usd") is None:
+                    continue
+                prices.append({
+                    "symbol": symbol,
+                    "price_usd": row["usd"],
+                    "change_24h": row.get("usd_24h_change"),
+                })
+            if not prices:
+                self._json(502, {"error": "prices unavailable"})
+                return
+            self._json(200, {"prices": prices,
+                             "source": "CoinGecko"})
         elif self.path == "/api/me":
             session = self._session()
             if not session:
