@@ -687,3 +687,98 @@ pre.doc{background:var(--cream);color:var(--ink);border:2px solid var(--line);bo
 }
 .eyebrow{width:fit-content;max-width:100%}
 @media(max-width:767px){.eyebrow{font-size:.68rem;letter-spacing:.02em;white-space:nowrap}}
+
+/* Alignment, spacing and hierarchy pass 2026-12-16.
+   Professional rhythm on every page: one content measure,
+   consistent section gaps, cards that fill their grid cell
+   without dead space, readable activity and proof lists.
+   Presentation only. */
+.wrap{padding-top:2.6rem}
+main>h1,.wrap>h1{font-size:clamp(2.4rem,5vw,3.6rem);margin:0 0 .65rem}
+.tagline{max-width:62ch;line-height:1.5;margin:0 0 1.4rem}
+.page-actions{display:flex;flex-wrap:wrap;gap:.8rem;margin:0 0 1.8rem}
+.page-actions .button{padding:.75rem 1.4rem;font-size:1rem}
+main>section,main>.panel{margin-top:1.6rem}
+.panel,.lobby-side{padding:1.6rem}
+.panel h2,.card h2{margin:0 0 .6rem;font-size:1.55rem;line-height:1.15}
+.panel h3,.card h3{margin:1.4rem 0 .55rem;font-size:1.05rem;
+  text-transform:uppercase;letter-spacing:.05em}
+.card h3:first-child,.panel h2:first-child{margin-top:0}
+.card p,.panel p{line-height:1.55}
+.grid{grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));
+  gap:1.25rem;margin-top:0;align-items:stretch}
+.grid .card{display:flex;flex-direction:column;padding:1.5rem}
+.grid .card h3{font-size:1.35rem;text-transform:none;letter-spacing:-.01em;
+  margin:0 0 .7rem}
+.grid .card .meta{margin:.2rem 0;font-size:1rem}
+.card-actions{margin:auto 0 0;padding-top:1.1rem;display:flex;gap:1.1rem;
+  flex-wrap:wrap}
+.card-actions a{font-size:1rem}
+
+/* Latest activity: one event per ruled row, date set apart */
+.activity-panel{margin-top:1.8rem}
+.activity-list{margin:.4rem 0 0}
+.activity-list li{padding:.75rem 0;border-bottom:2px dashed rgba(20,33,15,.16);
+  line-height:1.55}
+.activity-list li:last-child{border-bottom:none;padding-bottom:.2rem}
+.activity-list .meta{display:block;margin-top:.2rem;font-size:.85rem;
+  font-weight:600;letter-spacing:.02em}
+
+/* Settle Desk: separated cards, clear internal hierarchy */
+.settle-list{display:grid;gap:1.6rem;margin-top:1.6rem}
+.settle-card{padding:1.8rem}
+.settle-card h2{font-size:1.7rem}
+.settle-card>.meta{margin:.15rem 0 .9rem;font-weight:600}
+.winner-line{font-size:1.08rem;font-weight:700;margin:.4rem 0 .9rem}
+.pot-line{background:#eef7dc;border:2px solid rgba(20,33,15,.16);
+  border-radius:14px;padding:.8rem 1rem;margin:0 0 .4rem;font-weight:600;
+  line-height:1.6}
+.settle-card h3{border-top:2px dashed rgba(20,33,15,.16);padding-top:1.2rem;
+  margin-top:1.5rem}
+.settle-card ul{margin:.3rem 0 0;padding-left:1.25rem}
+.settle-card li{margin:.5rem 0;line-height:1.55}
+.proof-links{display:flex;flex-wrap:wrap;gap:.55rem 1.2rem;align-items:center;
+  border-top:2px dashed rgba(20,33,15,.16);padding-top:1.1rem;margin:1.5rem 0 0}
+.settle-card table.standings{margin:.4rem 0 0}
+table.standings th:last-child,table.standings td:last-child,
+table.bag-table th:last-child,table.bag-table td:last-child{text-align:right}
+table.standings th:first-child,table.standings td:first-child{text-align:center;
+  width:3.2rem}
+
+/* Forms sit on a card like everything else; nested forms stay flat */
+main>form.form{background:var(--cream);color:var(--ink);border:2px solid var(--line);
+  border-radius:22px;box-shadow:7px 7px 0 rgba(7,37,26,.55);
+  padding:1.7rem;max-width:640px}
+main>form.form .fineprint{color:var(--ink-muted)}
+.form label{margin:1rem 0}
+.form input,.form select{margin-top:.4rem;max-width:100%}
+.rules{padding-left:1.3rem;max-width:68ch}
+.seats li{margin:.5rem 0;line-height:1.5}
+footer{margin-top:2.6rem}
+.badge{margin-top:0}
+
+@media(max-width:767px){
+  .wrap{padding:1.6rem 1rem 3rem}
+  main>h1,.wrap>h1{font-size:clamp(2.1rem,11vw,2.8rem)}
+  .tagline{font-size:1.12rem}
+  .page-actions .button{flex:1 1 100%;text-align:center}
+  .panel,.lobby-side,.settle-card{padding:1.25rem}
+  .grid{gap:1rem}
+  .grid .card{padding:1.3rem}
+  .activity-list li{padding:.7rem 0}
+  .settle-card h2{font-size:1.45rem}
+  .proof-links{gap:.5rem 1rem}
+  main>form.form{padding:1.3rem;box-shadow:5px 5px 0 rgba(7,37,26,.55)}
+  /* Nav becomes one scrollable row under the brand instead of
+     wrapping into uneven rows at phone widths. */
+  .topbar{flex-direction:column;align-items:stretch;gap:.55rem}
+  .topbar nav{flex-wrap:nowrap;overflow-x:auto;padding-bottom:.15rem;
+    scrollbar-width:none}
+  .topbar nav::-webkit-scrollbar{display:none}
+  .topbar nav a,.topbar nav .who,.wallet-chip,.theme-toggle{flex:none}
+}
+@media(max-width:767px){
+  /* Settle Desk scores have no card form; keep the table. */
+  .settle-card table.standings{display:table;width:100%}
+  .settle-card table.standings th,.settle-card table.standings td{padding:.55rem .6rem}
+}

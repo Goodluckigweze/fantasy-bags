@@ -207,7 +207,7 @@ def leagues_page(leagues, players_by_league, accounting_by_league, user=None,
       <h3><a href="/league/{esc(lg['id'])}">{esc(lg['name'])}</a></h3>
       <p class="meta">{esc(_state_label(lg['state']))} · {esc(_entry_text(lg))}{division_badge(lg.get('division'))}</p>
       <p class="meta">Players {n}/{lg['max_players']} · Pot {_pot_text(lg, acct)}</p>
-      <p><a href="/league/{esc(lg['id'])}">Open league</a> ·
+      <p class="card-actions"><a href="/league/{esc(lg['id'])}">Open league</a>
          <a href="/league/{esc(lg['id'])}/ledger">Ledger</a></p>
     </article>""")
     if events:
@@ -222,15 +222,15 @@ def leagues_page(leagues, players_by_league, accounting_by_league, user=None,
         items = ("<li>No activity yet. The first league's story "
                  "will appear here.</li>")
     activity = f"""
-  <section class="panel">
+  <section class="panel activity-panel">
     <h2>Latest activity</h2>
-    <ul class="seats">{items}</ul>
+    <ul class="seats activity-list">{items}</ul>
   </section>"""
     body = f"""
   <h1>Leagues</h1>
   <p class="tagline">Open leagues filling now. Draft the market,
   lock it on Solana, let real prices settle the season.</p>
-  <p><a class="button primary" href="/leagues/new">Create a league</a>
+  <p class="page-actions"><a class="button primary" href="/leagues/new">Create a league</a>
      <a class="button" href="/duels">Head-to-head duels</a></p>
   <section class="grid">
     {''.join(cards) if cards else '<p>No leagues yet. Create the first one.</p>'}
@@ -360,7 +360,7 @@ def duels_page(duel_list, players_by_id, accounting_by_id, user=None):
   <p class="tagline">Head-to-head: 5 picks each, winner takes the
   pot minus the 10% rake. Finish within 0.01 points of each other
   and both stakes come back in full, with no rake on a draw.</p>
-  <p><a class="button" href="/duels/new">Create a duel</a></p>
+  <p class="page-actions"><a class="button" href="/duels/new">Create a duel</a></p>
   <h2>Open challenges</h2>
   <section class="grid">
     {''.join(open_cards) if open_cards else '<p>No open challenges. Create one.</p>'}
@@ -1344,20 +1344,20 @@ def settle_desk_page(history, user=None):
         winner = ""
         if item["claims"]:
             top = item["claims"][0]
-            winner = (f'<p>Winner: <code title="{esc(top["wallet"])}">'
+            winner = (f'<p class="winner-line">Winner: <code title="{esc(top["wallet"])}">'
                       f'{esc(_short_wallet(top["wallet"]))}</code></p>')
         elif item["scores"]:
             top = item["scores"][0]
-            winner = (f'<p>Top score: <code title="{esc(top["wallet"])}">'
+            winner = (f'<p class="winner-line">Top score: <code title="{esc(top["wallet"])}">'
                       f'{esc(_short_wallet(top["wallet"]))}</code> '
                       f'{_pct(top["score_pct"])}</p>')
         cards.append(f"""
-    <article class="card">
+    <article class="card settle-card">
       <h2><a href="/league/{esc(league['id'])}">{esc(league['name'])}</a></h2>
       <p class="meta">{kind} · {esc(_state_label(league['state']))}{when}
       · {len(item['players'])} players</p>
       {winner}
-      <p>Pot {ledger.format_amount(item['pot'], asset)} {esc(asset)}
+      <p class="pot-line">Pot {ledger.format_amount(item['pot'], asset)} {esc(asset)}
       · rake {ledger.format_amount(item['rake'], asset)} {esc(asset)}
       · paid out {ledger.format_amount(item['payouts'], asset)} {esc(asset)}
       · refunded {ledger.format_amount(item['refunds'], asset)} {esc(asset)}
@@ -1371,7 +1371,7 @@ def settle_desk_page(history, user=None):
       <ul>{''.join(claim_rows) if claim_rows else '<li>No prize claims recorded.</li>'}</ul>
       <h3>Money out</h3>
       <ul>{''.join(money_rows) if money_rows else '<li>No payout, refund or rake movement recorded yet.</li>'}</ul>
-      <p><a href="/league/{esc(league['id'])}">Open game</a> ·
+      <p class="proof-links"><a href="/league/{esc(league['id'])}">Open game</a>
          <a href="/league/{esc(league['id'])}/ledger">Public ledger</a> ·
          <a href="/league/{esc(league['id'])}/verify">Verify settlement</a>
          {(' · ' + ' · '.join(proof)) if proof else ''}</p>
@@ -1387,7 +1387,7 @@ def settle_desk_page(history, user=None):
       winners, pot, rake, refunds, claim status and Solana
       transaction links will appear here automatically from the
       public ledger. No sample history is shown as real.</p>
-      <p><a class="button primary" href="/leagues">Browse leagues</a>
+      <p class="page-actions"><a class="button primary" href="/leagues">Browse leagues</a>
          <a class="button" href="/duels">Browse duels</a></p>
     </section>"""
     body = f"""
@@ -1396,7 +1396,7 @@ def settle_desk_page(history, user=None):
   games. Scores are frozen, prizes are claimable by winners, and
   every payout, refund and rake movement links back to the ledger
   and Solana where a transaction was recorded.</p>
-  {listing}
+  <section class="settle-list">{listing}</section>
 """
     return shell("Settle Desk", body, user)
 

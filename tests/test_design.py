@@ -313,5 +313,26 @@ class TestLiveTicker(unittest.TestCase):
         self.assertIn("/api/ticker", js)
 
 
+class TestAlignmentHierarchyPass(unittest.TestCase):
+    """Spacing and hierarchy: activity rows, settle cards and
+    page actions carry their own hooks; the grid fills cells."""
+
+    def test_hooks_rendered(self):
+        page = render.leagues_page([], {}, {}, events=[])
+        self.assertIn('class="panel activity-panel"', page)
+        self.assertIn('class="seats activity-list"', page)
+        self.assertIn('class="page-actions"', page)
+        desk = render.settle_desk_page([])
+        self.assertIn('class="settle-list"', desk)
+        self.assertIn('class="page-actions"', desk)
+
+    def test_css_rhythm(self):
+        css = _css()
+        for marker in (".activity-list li", ".settle-list", ".pot-line",
+                       ".proof-links", ".page-actions",
+                       "repeat(auto-fit,minmax(min(320px,100%),1fr))"):
+            self.assertIn(marker, css)
+
+
 if __name__ == "__main__":
     unittest.main()
