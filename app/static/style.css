@@ -541,7 +541,7 @@ main>h1,.wrap>h1{font-size:clamp(2.6rem,6vw,4.4rem);line-height:.95;text-transfo
   background:var(--cream);color:var(--ink);border:2px solid var(--line);
   border-radius:22px;box-shadow:7px 7px 0 rgba(7,37,26,.55)}
 .card{padding:1.35rem}
-.card:hover{transform:translateY(-5px) rotate(-.4deg);border-color:var(--line);
+.card:hover{transform:translateY(-5px);border-color:var(--line);
   box-shadow:10px 12px 0 rgba(7,37,26,.55)}
 .card h3,.panel h2,.panel h3,.auth h2{color:var(--ink)}
 .card .meta,.panel .meta,.auth .fineprint,.card .fineprint,.panel .fineprint{color:var(--ink-muted)}
@@ -613,9 +613,9 @@ table a{color:#1d6b12;font-weight:700}
   line-height:1;color:var(--sun)}
 .hero-stats span{color:#e6f5d8;font-size:.85rem;font-weight:600}
 .hero-sample{display:grid;grid-template-columns:1fr;gap:1.2rem;margin:0}
-.hero-sample .card:first-child{transform:rotate(1.6deg)}
-.hero-sample .card:last-child{transform:rotate(-1.4deg);background:#eaf7d7}
-.hero-sample .card:hover{transform:rotate(0) translateY(-5px)}
+.hero-sample .card:first-child{transform:none}
+.hero-sample .card:last-child{transform:none;background:#eaf7d7}
+.hero-sample .card:hover{transform:translateY(-5px)}
 .hero-sample h3{font-size:1.25rem;text-transform:uppercase;letter-spacing:-.01em}
 .sample-list li,.sample-ranks li{font-size:1.05rem;padding:.7rem 0}
 .sample-total{font-size:1.15rem;font-weight:800}
@@ -669,8 +669,8 @@ pre.doc{background:var(--cream);color:var(--ink);border:2px solid var(--line);bo
 .hero-sample h3 .meta{display:block;font-size:.92rem;font-weight:600;
   text-transform:none;letter-spacing:0;margin-top:.25rem}
 @keyframes rise{from{opacity:0;transform:translateY(26px)}to{opacity:1;transform:none}}
-@keyframes float-a{0%,100%{transform:rotate(1.6deg) translateY(0)}50%{transform:rotate(1.2deg) translateY(-9px)}}
-@keyframes float-b{0%,100%{transform:rotate(-1.4deg) translateY(0)}50%{transform:rotate(-1deg) translateY(-7px)}}
+@keyframes float-a{0%,100%{transform:translateY(0)}50%{transform:translateY(-9px)}}
+@keyframes float-b{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}
 .hero-copy{animation:rise .8s var(--ease) both}
 .hero-sample .card:first-child{animation:rise .8s var(--ease) .12s both,float-a 7s ease-in-out 1s infinite}
 .hero-sample .card:last-child{animation:rise .8s var(--ease) .24s both,float-b 8s ease-in-out 1.2s infinite}

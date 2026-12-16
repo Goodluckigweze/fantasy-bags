@@ -334,5 +334,15 @@ class TestAlignmentHierarchyPass(unittest.TestCase):
             self.assertIn(marker, css)
 
 
+class TestNoSlantAnywhere(unittest.TestCase):
+    """No rotate/skew anywhere: settled and league cards, words
+    and tables sit straight on mobile and desktop."""
+
+    def test_no_rotate_or_skew_in_css(self):
+        css = _css()
+        self.assertNotIn("rotate", css)
+        self.assertNotIn("skew", css)
+
+
 if __name__ == "__main__":
     unittest.main()
