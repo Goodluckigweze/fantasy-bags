@@ -160,20 +160,35 @@ __FB_THEME_BOOTSTRAP__
     __FB_THEME_TOGGLE__
   </nav>
 </header>
-<main class="wrap">
+<main class="wrap home-wrap">
+  <div class="ticker" aria-hidden="true"><div class="ticker-track">
+    <span>BTC +6.42%</span><span>ETH +3.18%</span><span>SOL -1.24%</span>
+    <span>NVDA +4.57%</span><span>TSLA +0.86%</span><span>Draft ten</span>
+    <span>Captain counts double</span><span>Winner takes 60%</span>
+    <span>BTC +6.42%</span><span>ETH +3.18%</span><span>SOL -1.24%</span>
+    <span>NVDA +4.57%</span><span>TSLA +0.86%</span><span>Draft ten</span>
+    <span>Captain counts double</span><span>Winner takes 60%</span>
+  </div></div>
   <section class="hero">
-    <div class="hero-lockup">__FB_BRAND_MARK__<h1>Fantasy Bags</h1></div>
-    <p class="tagline">Fantasy football, but you draft the market.
+   <div class="hero-copy">
+    <p class="eyebrow">Fantasy football, for markets</p>
+    <div class="hero-lockup">__FB_BRAND_MARK__<h1>Fantasy<br>Bags</h1></div>
+    <p class="tagline">Draft the <span class="hl">market</span>.
     Pick ten assets, lock the draft on Solana, and let real prices
     settle the season.</p>
     <p class="hero-ctas">
       <a class="button primary" href="/leagues">Browse leagues</a>
       <a class="button" href="/leagues/new">Create a league</a>
     </p>
+    <ul class="hero-stats">
+      <li><strong>10</strong><span>picks a bag</span></li>
+      <li><strong>4</strong><span>rounds a season</span></li>
+      <li><strong>60%</strong><span>of the pot to first</span></li>
+    </ul>
+   </div>
     <div class="hero-sample">
       <article class="card">
-        <h3>Sample bag, <span class="meta">one player's ten
-        picks, scored live</span></h3>
+        <h3>Sample bag <span class="meta">one player's ten picks, scored live</span></h3>
         <ul class="sample-list">
           <li><span>Bitcoin <span class="cap-chip">CAPTAIN ×2</span></span>
               <span class="up">+6.42%</span></li>
@@ -197,6 +212,21 @@ __FB_THEME_BOOTSTRAP__
         takes 60% of the pot.</p>
       </article>
     </div>
+  </section>
+
+  <section class="how">
+    <article class="card step"><p class="step-no">1</p>
+      <h3>Draft ten assets</h3>
+      <p>Snake draft, exclusive ownership. Your captain pick
+      counts double.</p></article>
+    <article class="card step"><p class="step-no">2</p>
+      <h3>Lock it on Solana</h3>
+      <p>The draft is hashed and committed on chain. Picks
+      cannot be edited after the lock.</p></article>
+    <article class="card step"><p class="step-no">3</p>
+      <h3>Prices settle it</h3>
+      <p>Four rounds of real prices. Winners claim their own
+      prizes from the pot.</p></article>
   </section>
 
   <section id="auth-box" class="auth">
