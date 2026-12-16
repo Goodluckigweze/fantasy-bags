@@ -687,3 +687,4 @@ pre.doc{background:var(--cream);color:var(--ink);border:2px solid var(--line);bo
   .hero-copy,.hero-sample .card,.how .step{animation:none}
 }
 .eyebrow{width:fit-content;max-width:100%}
+@media(max-width:767px){.eyebrow{font-size:.68rem;letter-spacing:.02em;white-space:nowrap}}
