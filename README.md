@@ -6,7 +6,7 @@ Draft ten crypto assets, tokenized stocks, or Solana tokens. Lock the draft with
 
 **Data by Coingecko API**
 
-Live demo: https://crispy-doodle-qggwp65rqgjh959j-8080.app.github.dev/
+Live demo: https://fantasy-bags-production.up.railway.app
 
 Repository: https://github.com/Goodluckigweze/fantasy-bags
 
@@ -422,7 +422,7 @@ Solana devnet
 - SQLite for a single file application database.
 - Node for the Solana sidecar, using Solana Web3.js, SPL Token, Metaplex UMI, Metaplex Bubblegum, and Metaplex Token Metadata.
 - Privy for email sign in and embedded Solana wallets.
-- GitHub Codespaces for the submitted public deployment.
+- Railway for the submitted public deployment.
 
 The interface is responsive. Desktop draft rooms show the available pool, pick board, clock, and player bag together. Mobile layouts stack the same functions. The app includes light and dark themes.
 
